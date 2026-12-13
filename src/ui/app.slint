@@ -1,0 +1,448 @@
+// win-clip-history — minimal floating clipboard widget.
+// Grey-only professional theme: greys only, no colour accents.
+//   widget bg #111214 · cards #17181B / hover #1D1F23 / selected #232529
+//   outlines #2A2D31 · selected outline #C9CDD2
+//   text #FFFFFF · secondary #C9CDD2 / #AEB4BC · muted #8A9199
+// Borderless transparent window with an inner rounded card (widget feel).
+// Each entry card has its own inner scrollable text viewport (full text),
+// nested inside the outer scrollable list.
+
+import { ScrollView } from "std-widgets.slint";
+
+export struct ClipItem {
+    text: string,
+    meta: string,
+    position: string,
+    content-h: int,
+}
+
+component ClipCard inherits Rectangle {
+    in property <ClipItem> item;
+    in property <bool> selected;
+    in property <int> index;
+    in-out property <length> text-offset: 0px;
+    callback clicked(int);
+    callback deleted(int);
+
+    // New entry in this slot: start its text at the top.
+    changed item => {
+        root.text-offset = 0px;
+    }
+
+    border-radius: 12px;
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? #C9CDD2 : #2A2D31;
+    background: root.selected ? #232529 : (touch.has-hover ? #1D1F23 : #17181B);
+    height: 120px;
+    clip: true;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            alignment: start;
+
+            // Per-item scrollable text viewport: full entry text in a
+            // fixed-height clipped viewport (~3 lines visible). The card's
+            // TouchArea scroll-event (below) shifts text-offset; at the
+            // top/bottom bounds it rejects so the outer list can scroll.
+            viewport := Rectangle {
+                // Fixed window width (456px) => card content width is
+                // constant: 456 - 16 widget margins - 32 panel padding
+                // - 62 card padding/spacer = 346px. (Binding to root.width
+                // here creates a layout binding loop inside the Flickable.)
+                width: 346px;
+                height: 78px;
+                clip: true;
+                background: transparent;
+
+                preview-text := Text {
+                    width: parent.width;
+                    y: -root.text-offset;
+                    text: root.item.text;
+                    color: #FFFFFF;
+                    font-family: "sans-serif";
+    font-size: 15px;
+                    font-weight: 500;
+                    line-height-factor: 1.35;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: root.item.meta;
+                    color: #AEB4BC;
+                    font-family: "sans-serif";
+    font-size: 12px;
+                }
+
+                Text {
+                    text: root.item.position;
+                    color: root.selected ? #C9CDD2 : #8A9199;
+                    font-family: "sans-serif";
+    font-size: 12px;
+                    font-weight: root.selected ? 700 : 400;
+                }
+            }
+        }
+
+        // Spacer so card text never runs under the delete button.
+        Rectangle {
+            width: 22px;
+            background: transparent;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked(root.index);
+        }
+        scroll-event(event) => {
+            if (event.delta-y != 0px) {
+                // Always accept wheel over a card: it scrolls this card's
+                // text (clamped). The outer list scrolls via its scrollbar,
+                // keyboard navigation, or wheel over gaps/header/footer.
+                let max-offset: length = max(0px, root.item.content-h * 1px - viewport.height);
+                root.text-offset = max(0px, min(max-offset, root.text-offset - event.delta-y));
+                return accept;
+            }
+            reject
+        }
+    }
+
+    del-bg := Rectangle {
+        x: root.width - 36px;
+        y: 8px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: del-touch.has-hover ? #2A2D31 : transparent;
+
+        Text {
+            x: 0px;
+            y: 2px;
+            width: 24px;
+            horizontal-alignment: center;
+            text: "×";
+            font-family: "sans-serif";
+    font-size: 15px;
+            opacity: del-touch.has-hover ? 1.0 : (touch.has-hover ? 0.85 : 0.45);
+            color: del-touch.has-hover ? #FFFFFF : #8A9199;
+        }
+    }
+
+    // Topmost element: must be after del-bg so clicks on × reach it.
+    del-touch := TouchArea {
+        x: root.width - 36px;
+        y: 8px;
+        width: 24px;
+        height: 24px;
+        mouse-cursor: pointer;
+        clicked => {
+            root.deleted(root.index);
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    forward-focus: scope;
+    title: "Clipboard History";
+    width: 456px;
+    height: 584px;
+    background: transparent;
+    no-frame: true;
+    always-on-top: true;
+
+    in property <[ClipItem]> entries;
+    in-out property <int> selected-index: 0;
+    in-out property <int> visible-count: 0;
+    in-out property <int> total-count: 0;
+    in-out property <string> filter-text: "";
+    in-out property <bool> clear-armed: false;
+
+    callback item-clicked(int);
+    callback item-deleted(int);
+    callback clear-requested();
+    callback activate-selected();
+    callback close-requested();
+    callback key-char(string);
+    callback key-backspace();
+
+    function move-down() {
+        if (root.selected-index < root.visible-count - 1) {
+            root.selected-index += 1;
+        }
+        root.scroll-to-selected();
+    }
+
+    function move-up() {
+        if (root.selected-index > 0) {
+            root.selected-index -= 1;
+        }
+        root.scroll-to-selected();
+    }
+
+    function scroll-to-selected() {
+        // Card height 120px + 8px spacing = 128px stride. content-y is the
+        // (<= 0) scroll offset; item top on screen = content-y + index*128.
+        let y: length = list-scroll.content-y + root.selected-index * 128px;
+        if (list-scroll.visible-height > 0px) {
+            if (y < 0px) {
+                list-scroll.content-y += 0px - y;
+            } else if (y + 120px > list-scroll.visible-height) {
+                list-scroll.content-y -= y + 120px - list-scroll.visible-height;
+            }
+        }
+    }
+
+    public function request-focus() {
+        scope.focus();
+    }
+
+    // Two-step "Clear all" confirm reverts automatically after 3s.
+    clear-timer := Timer {
+        interval: 3000ms;
+        running: root.clear-armed;
+        triggered => {
+            root.clear-armed = false;
+        }
+    }
+
+    // Transparent margin (8px) around the widget card allows its drop shadow.
+    widget := Rectangle {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: #2A2D31;
+        background: #111214;
+        drop-shadow-blur: 22px;
+        drop-shadow-color: #000000B3;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-spread: 1px;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            // ---------- Slim header ----------
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                height: 26px;
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text {
+                        horizontal-stretch: 0;
+                        height: 26px;
+                        vertical-alignment: center;
+                        text: "Clipboard History";
+                        color: #C9CDD2;
+                        font-family: "sans-serif";
+    font-size: 13px;
+                        font-weight: 600;
+                    }
+
+                    Text {
+                        horizontal-stretch: 0;
+                        height: 26px;
+                        vertical-alignment: center;
+                        text: "·  " + root.total-count + " / 50";
+                        color: #8A9199;
+                        font-family: "sans-serif";
+    font-size: 12px;
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    spacing: 8px;
+                    alignment: end;
+
+                    clear-btn := Rectangle {
+                        horizontal-stretch: 0;
+                        width: clear-label.width + 18px;
+                        height: 26px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: root.clear-armed ? #C9CDD2 : transparent;
+                        background: root.clear-armed ? #232529 : (clear-touch.has-hover && root.total-count > 0 ? #1D1F23 : transparent);
+                        opacity: root.total-count == 0 ? 0.35 : 1.0;
+
+                        clear-label := Text {
+                            x: 9px;
+                            y: 5px;
+                            text: root.clear-armed ? "Confirm clear?" : "Clear all";
+                            font-family: "sans-serif";
+    font-size: 12px;
+                            font-weight: root.clear-armed ? 700 : 400;
+                            color: root.clear-armed ? #FFFFFF : (clear-touch.has-hover && root.total-count > 0 ? #C9CDD2 : #AEB4BC);
+                        }
+
+                        clear-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.total-count > 0) {
+                                    if (root.clear-armed) {
+                                        root.clear-armed = false;
+                                        root.clear-requested();
+                                    } else {
+                                        root.clear-armed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    close-btn := Rectangle {
+                        horizontal-stretch: 0;
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 8px;
+                        background: close-touch.has-hover ? #1D1F23 : transparent;
+
+                        Text {
+                            y: 2px;
+                            width: 26px;
+                            horizontal-alignment: center;
+                            text: "×";
+                            font-family: "sans-serif";
+    font-size: 16px;
+                            color: close-touch.has-hover ? #FFFFFF : #AEB4BC;
+                        }
+
+                        close-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.close-requested();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- List / empty state ----------
+            list-scroll := ScrollView {
+                vertical-stretch: 1;
+                vertical-scrollbar-policy: as-needed;
+
+                VerticalLayout {
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    for entry[idx] in root.entries : ClipCard {
+                        item: entry;
+                        index: idx;
+                        selected: idx == root.selected-index;
+                        clicked(i) => {
+                            root.clear-armed = false;
+                            root.selected-index = i;
+                            root.item-clicked(i);
+                        }
+                        deleted(i) => {
+                            root.clear-armed = false;
+                            root.item-deleted(i);
+                        }
+                    }
+
+                    if root.visible-count == 0: empty-state := Rectangle {
+                        height: 380px;
+                        background: transparent;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            padding: 24px;
+
+                            Text {
+                                horizontal-alignment: center;
+                                text: root.filter-text == "" ? "Nothing copied yet" : "No matches";
+                                color: #C9CDD2;
+                                font-family: "sans-serif";
+    font-size: 14px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                horizontal-alignment: center;
+                                text: root.filter-text == "" ? "Copy text and it will appear here." : "No entries match \"" + root.filter-text + "\".";
+                                color: #8A9199;
+                                font-family: "sans-serif";
+    font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- Footer hint (single subtle line) ----------
+            Text {
+                text: root.filter-text == "" ? "↑ ↓ Navigate  ·  Enter Paste  ·  Esc Close" : "Filter: \"" + root.filter-text + "\"  ·  Backspace deletes  ·  Esc closes";
+                color: #8A9199;
+                font-family: "sans-serif";
+    font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            root.clear-armed = false;
+            if (event.text == Key.DownArrow) {
+                root.move-down();
+                return accept;
+            } else if (event.text == Key.UpArrow) {
+                root.move-up();
+                return accept;
+            } else if (event.text == Key.Return) {
+                root.activate-selected();
+                return accept;
+            } else if (event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
+            } else if (event.text == Key.Backspace) {
+                root.key-backspace();
+                return accept;
+            } else if (event.text == Key.PageDown) {
+                root.selected-index = min(root.visible-count - 1, root.selected-index + 5);
+                root.scroll-to-selected();
+                return accept;
+            } else if (event.text == Key.PageUp) {
+                root.selected-index = max(0, root.selected-index - 5);
+                root.scroll-to-selected();
+                return accept;
+            } else if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return reject;
+            } else if (event.text != "") {
+                root.key-char(event.text);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
