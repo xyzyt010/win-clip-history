@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config libssl-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfontconfig1-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libxi-dev xclip xsel wl-clipboard
+
+      - name: Install Rust (stable, ${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test
+        if: matrix.arch == 'x86_64'
+        run: cargo test --release --locked --target ${{ matrix.target }}
+
+      - name: Build release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == "main" || -z "$TAG" ]]; then TAG="dev"; fi
+          STAGE="win-clip-history-${TAG}-linux-${{ matrix.arch }}"
+          mkdir -p "dist/${STAGE}"
+          install -m 0755 "target/${{ matrix.target }}/release/win-clip-history" "dist/${STAGE}/win-clip-history"
+          install -m 0644 win-clip-history.desktop "dist/${STAGE}/"
+          install -m 0644 README.md LICENSE CHANGELOG.md "dist/${STAGE}/"
+          tar -czf "${STAGE}.tar.gz" -C dist "${STAGE}"
+          sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+          ls -lh "${STAGE}.tar.gz"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-clip-history-linux-${{ matrix.arch }}
+          path: |
+            win-clip-history-*.tar.gz
+            win-clip-history-*.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine checksums
+        shell: bash
+        run: |
+          cat artifacts/*.tar.gz.sha256 > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh artifacts/
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            artifacts/*.tar.gz
+            SHA256SUMS
