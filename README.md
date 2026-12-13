@@ -6,8 +6,10 @@
 
 A Windows **Win+V**-style clipboard history widget for Linux, written in
 **Rust + Slint**. Press `Super+V` anywhere, see your last **50** copied texts
-in a minimal floating widget, and pick one with the mouse or keyboard — it
-becomes your current clipboard, ready to paste with `Ctrl+V`.
+in a minimal floating widget, and pick one with the mouse or keyboard —
+selecting an entry **both** makes it your latest clipboard text **and** types
+it directly into the app you were using, at the lowest level available
+(`ydotool`/kernel-uinput or `xdotool` on X11, `wtype` on Wayland).
 
 ![win-clip-history widget](docs/screenshot.png)
 
@@ -20,7 +22,12 @@ becomes your current clipboard, ready to paste with `Ctrl+V`.
   (`#111214`) panel with large, bright, easy-to-read text. No app-window
   chrome.
 - **Every entry is fully readable** — scroll inside any card with the mouse
-  wheel to read its entire text, however long.
+  wheel to read its entire text, however long. The list has a proper
+  draggable scrollbar, and each card shows its own scroll-position thumb.
+- **Direct typing on select** — choosing an entry types it into your focused
+  app (after the panel closes and focus returns). Prefer copy-only? Run the
+  daemon with `WIN_CLIP_NO_INJECT=1`, or force a backend with
+  `WIN_CLIP_INJECT_TOOL=wtype|ydotool|xdotool`.
 - **Clear all** (with a two-step confirm) and **per-item delete (×)**, plus a
   close button.
 - **Keyboard-first** — `↑`/`↓` move, `Enter` pastes the selection, `Esc`
@@ -95,7 +102,7 @@ Runtime: one clipboard tool is enough — `xclip` or `xsel` (X11) and/or
 | Action | How |
 |---|---|
 | Open/close the widget | `Super+V` (bound automatically on Xfce/GNOME; on other desktops bind `win-clip-history --toggle` manually) |
-| Choose an entry | Click it, or `↑`/`↓` + `Enter` |
+| Choose an entry | Click it, or `↑`/`↓` + `Enter` — the text is copied **and** typed into your app |
 | Read a long entry fully | Mouse-wheel while hovering its card |
 | Delete one entry | Click the `×` on its card |
 | Delete everything | **Clear all** → **Confirm clear?** (your current clipboard is kept) |

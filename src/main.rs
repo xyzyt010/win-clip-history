@@ -57,16 +57,16 @@ fn refresh_ui(ui: &MainWindow, store: &SharedStore) {
 }
 
 /// Estimated pixel height of an entry's wrapped text in a card viewport
-/// (346px wide, 15px font ≈ 48 chars/line, ≈28px per line). Used to clamp
+/// (346px wide, 16px font ≈ 44 chars/line, ≈25px per line). Used to clamp
 /// per-card text scrolling; Slint's Text height does not reliably report
 /// wrapped-content height in this layout.
 fn est_content_h(text: &str) -> i32 {
     let mut lines: i32 = 0;
     for para in text.split('\n') {
         let n = para.chars().count() as i32;
-        lines += if n == 0 { 1 } else { (n + 47) / 48 };
+        lines += if n == 0 { 1 } else { (n + 43) / 44 };
     }
-    lines * 28
+    lines * 25
 }
 
 fn show_ui(ui: &MainWindow, store: &SharedStore) {
@@ -119,6 +119,32 @@ fn activate_visible(
         eprintln!("win-clip-history: WARNING could not write selected entry to clipboard");
     }
     hide_ui(ui);
+    // Selecting an entry does both: it is now the latest clipboard text
+    // (above), AND it is typed directly into the app that had focus.
+    spawn_inject(text);
+}
+
+/// Hide-then-type: after the panel closes, focus returns to the app the
+/// user was in; wait briefly for that focus switch to settle, then
+/// inject the selected text as keystrokes at the lowest level available.
+fn spawn_inject(text: String) {
+    // Opt out with WIN_CLIP_NO_INJECT=1 for copy-only behaviour.
+    if std::env::var_os("WIN_CLIP_NO_INJECT").is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        let ok = clipboard::inject_text(&text);
+        eprintln!(
+            "win-clip-history: inject into focused app: {} ({} chars)",
+            if ok {
+                "ok"
+            } else {
+                "FAILED (text is still on the clipboard — paste with Ctrl+V)"
+            },
+            text.chars().count()
+        );
+    });
 }
 
 /// Delete one entry (per-item ×). Never touches the system clipboard and
