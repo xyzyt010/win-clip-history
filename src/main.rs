@@ -70,6 +70,9 @@ fn est_content_h(text: &str) -> i32 {
 }
 
 fn show_ui(ui: &MainWindow, store: &SharedStore) {
+    // Capture the target app's window class while it still has focus,
+    // so paste-chord selection doesn't depend on post-hide focus.
+    clipboard::remember_focused_class();
     ui.set_filter_text("".into());
     ui.set_clear_armed(false);
     ui.set_selected_index(0);
@@ -133,7 +136,7 @@ fn spawn_inject(text: String) {
         return;
     }
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(180));
         let ok = clipboard::inject_text(&text);
         eprintln!(
             "win-clip-history: inject into focused app: {} ({} chars)",

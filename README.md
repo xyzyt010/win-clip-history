@@ -24,10 +24,13 @@ it directly into the app you were using, at the lowest level available
 - **Every entry is fully readable** — scroll inside any card with the mouse
   wheel to read its entire text, however long. The list has a proper
   draggable scrollbar, and each card shows its own scroll-position thumb.
-- **Direct typing on select** — choosing an entry types it into your focused
-  app (after the panel closes and focus returns). Prefer copy-only? Run the
-  daemon with `WIN_CLIP_NO_INJECT=1`, or force a backend with
-  `WIN_CLIP_INJECT_TOOL=wtype|ydotool|xdotool`.
+- **Instant paste on select** — choosing an entry copies it, then sends a
+  single paste chord (`Ctrl+V`, `Ctrl+Shift+V` in terminals, `Shift+Insert`
+  in xterm; chosen from the focused window captured before the panel
+  showed) via `ydotool`/`wtype`/`xdotool`, falling back to character typing
+  only if the chord fails. Prefer copy-only? Run the daemon with
+  `WIN_CLIP_NO_INJECT=1`; force behaviour with `WIN_CLIP_PASTE_METHOD=chord|type`
+  or a backend with `WIN_CLIP_INJECT_TOOL=wtype|ydotool|xdotool`.
 - **Clear all** (with a two-step confirm) and **per-item delete (×)**, plus a
   close button.
 - **Keyboard-first** — `↑`/`↓` move, `Enter` pastes the selection, `Esc`
