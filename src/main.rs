@@ -34,7 +34,7 @@ fn refresh_ui(ui: &MainWindow, store: &SharedStore) {
                 let full: String = e.text.chars().take(100_000).collect();
                 ClipItem {
                     text: full.into(),
-                    meta: format!("{} • {} chars", format_time(e.timestamp), chars).into(),
+                    meta: format!("{}  {} chars", format_time(e.timestamp), chars).into(),
                     position: format!("#{}", i + 1).into(),
                     content_h: est_content_h(&e.text),
                 }
