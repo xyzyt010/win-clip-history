@@ -1,7 +1,5 @@
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{
-    ConnectionExt, GrabMode, Keycode, ModMask, Window as XWindow,
-};
+use x11rb::protocol::xproto::{ConnectionExt, GrabMode, Keycode, ModMask, Window as XWindow};
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
@@ -40,14 +38,7 @@ where
         ];
         let mut grabbed_any = false;
         for mods in combos {
-            match conn.grab_key(
-                false,
-                root,
-                mods,
-                keycode,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            ) {
+            match conn.grab_key(false, root, mods, keycode, GrabMode::ASYNC, GrabMode::ASYNC) {
                 // x11rb treats GrabKey as a void request; check() surfaces
                 // a protocol error reply if the grab was refused.
                 Ok(cookie) => match cookie.check() {

@@ -1,168 +1,239 @@
 // win-clip-history — minimal floating clipboard widget.
-// Grey-only professional theme: greys only, no colour accents.
-//   widget bg #111214   cards #17181B / hover #1D1F23 / selected #232529
-//   outlines #2A2D31   selected outline #C9CDD2
-//   text #FFFFFF   secondary #C9CDD2 / #AEB4BC   muted #8A9199
-// Borderless transparent window with an inner rounded card (widget feel).
-// Each entry card has its own inner scrollable text viewport (full text),
-// nested inside the outer scrollable list.
-
-import { ScrollView } from "std-widgets.slint";
+// Grey-only theme matching the LVGL edition on the machine:
+//   panel #0A0B0D   cards #131416 / hover #1A1C1F / selected #1E2024
+//   borders #26282C   selected border #C9CDD2   tracks #0F1012
+//   thumbs #596068 / #9BA1A8   text #FFFFFF
+//   secondary #C9CDD2   meta #AEB4BC   muted #8A9199
+// Borderless window (456x584) drawn with Slint's Skia renderer.
+// Layout follows the LVGL widget exactly: slim 36px header, 408px cards
+// with a 10px side gutter holding a per-card scrollbar, a 12px outer
+// scrollbar gutter, no footer. Every card's full text lives in its own
+// vertical Flickable (wheel or drag its gutter scrollbar) and each card
+// selects + pastes on a single left click. Header drag moves the window.
 
 export struct ClipItem {
     text: string,
     meta: string,
     position: string,
-    content-h: int,
 }
 
 component ClipCard inherits Rectangle {
     in property <ClipItem> item;
     in property <bool> selected;
     in property <int> index;
-    in-out property <length> text-offset: 0px;
+    in property <int> reset-token: 0;
+    in-out property <bool> sb-dragging: false;
+
+    // Showing the panel again starts every entry's text at the top
+    // (matches LVGL rebuilding the cards on refresh).
+    changed reset-token => {
+        text-flick.content-y = 0px;
+    }
+    // A virtualized slot recycled for another entry starts that entry at
+    // the top of its preview as well.
+    changed item => {
+        text-flick.content-y = 0px;
+    }
+
     callback clicked(int);
     callback deleted(int);
+    // Wheel delta left over after this card's own text viewport reached
+    // its bound: forwarded to the outer list (matches LVGL's behaviour).
+    callback wheel-residual(length);
+    // Wheel over the per-card scrollbar gutter scrolls the outer list.
+    callback outer-wheel(length);
 
-    // New entry in this slot: start its text at the top.
-    changed item => {
-        root.text-offset = 0px;
+    // Geometry constants measured from the LVGL widget (window 456x584,
+    // card 406x136, border 1px normally / 2px when selected).
+    property <length> text-x: root.selected ? 16px : 15px;
+    property <length> text-y: root.selected ? 12px : 11px;
+    property <length> text-w: root.selected ? 310px : 312px;
+    property <length> gutter-x: root.selected ? 336px : 337px;
+    property <length> track-x: root.gutter-x + 3px;
+    property <length> delete-x: root.selected ? 356px : 357px;
+    property <bool> hovered: card-touch.has-hover || del-touch.has-hover || gutter-touch.has-hover;
+
+    property <length> max-scroll: max(0px, text-flick.content-height - 92px);
+    property <bool> has-overflow: text-flick.content-height > 92px;
+    property <length> thumb-h: min(88px, max(12px, 88px * (92px / max(1px, text-flick.content-height))));
+    property <float> thumb-ratio: clamp(-text-flick.content-y / max(1px, root.max-scroll), 0, 1);
+
+    function handle-wheel(delta: length) {
+        let step: length = delta < -20px ? -44px : (delta > 20px ? 44px : delta);
+        let cur: length = -text-flick.content-y;
+        let next: length = clamp(cur - step, 0px, root.max-scroll);
+        text-flick.content-y = 0px - next;
+        // Leftover in the original wheel-delta units (negative = down).
+        let residual: length = step + (next - cur);
+        root.wheel-residual(residual);
     }
 
+    width: 406px;
+    height: 136px;
     border-radius: 12px;
-    border-width: root.selected ? 1.5px : 1px;
-    border-color: root.selected ? #C9CDD2 : #2A2D31;
-    background: root.selected ? #232529 : (touch.has-hover ? #1D1F23 : #17181B);
-    height: 132px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? #C9CDD2 : #26282C;
+    background: root.selected ? #1E2024 : (root.hovered ? #1A1C1F : #131416);
     clip: true;
 
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 10px;
-        alignment: start;
+    // Per-card full-text viewport (92px high). Flickable computes its
+    // content-height from the wrapped Text so the scrollbar and scroll
+    // bounds are exact, with no character-count guessing.
+    Rectangle {
+        x: root.text-x;
+        y: root.text-y;
+        width: root.text-w;
+        height: 92px;
+        clip: true;
+        background: transparent;
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 6px;
-            alignment: start;
+        text-flick := Flickable {
+            width: parent.width;
+            height: parent.height;
+            interactive: false;
+            mouse-drag-pan-enabled: false;
+            content-width: root.text-w;
+            content-height: preview-text.height;
 
-            // Per-item scrollable text viewport: full entry text in a
-            // fixed-height clipped viewport (~3 lines visible). The card's
-            // TouchArea scroll-event (below) shifts text-offset; at the
-            // top/bottom bounds it rejects so the outer list can scroll.
-            viewport := Rectangle {
-                // Fixed window width (456px) => card content width is
-                // constant: 456 - 16 widget margins - 32 panel padding
-                // - 62 card padding/spacer = 346px. (Binding to root.width
-                // here creates a layout binding loop inside the Flickable.)
-                width: 346px;
-                height: 84px;
-                clip: true;
-                background: transparent;
-
-                preview-text := Text {
-                    width: parent.width;
-                    y: -root.text-offset;
-                    text: root.item.text;
-                    color: #FFFFFF;
-                    font-family: "sans-serif";
-    font-size: 16px;
-                    font-weight: 500;
-                    line-height-factor: 1.35;
-                    wrap: word-wrap;
-                }
-
-                // Scroll-position thumb for this card's own text: height
-                // is the visible fraction, position tracks text-offset.
-                if root.item.content-h > 84: Rectangle {
-                    x: parent.width - 25px;
-                    y: 2px + (parent.height - 4px - max(12px, 84px * (84px / max(79px, root.item.content-h * 1px)))) * clamp(root.text-offset / max(1px, root.item.content-h * 1px - 84px), 0, 1);
-                    width: 4px;
-                    height: max(12px, 84px * (84px / max(79px, root.item.content-h * 1px)));
-                    border-radius: 2px;
-                    background: root.selected ? #AEB4BC : #4A5058;
-                    opacity: root.selected ? 0.9 : 0.55;
-                }
+            preview-text := Text {
+                x: 0;
+                y: 0;
+                width: root.text-w;
+                text: root.item.text;
+                color: #FFFFFF;
+                font-family: "Noto Sans";
+                font-size: 17px;
+                font-weight: 400;
+                line-height-factor: 0.992;
+                wrap: word-wrap;
             }
-
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-
-                Text {
-                    text: root.item.meta;
-                    color: #AEB4BC;
-                    font-family: "sans-serif";
-    font-size: 13px;
-                }
-
-                Text {
-                    text: root.item.position;
-                    color: root.selected ? #C9CDD2 : #8A9199;
-                    font-family: "sans-serif";
-    font-size: 12px;
-                    font-weight: root.selected ? 700 : 400;
-                }
-            }
-        }
-
-        // Spacer so card text never runs under the delete button.
-        Rectangle {
-            width: 22px;
-            background: transparent;
         }
     }
 
-    touch := TouchArea {
+    // Meta row: time + character count + position (no bullet separators).
+    HorizontalLayout {
+        x: root.text-x;
+        y: root.text-y + 97px;
+        width: root.text-w;
+        height: 20px;
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: root.item.meta;
+            color: #AEB4BC;
+            font-family: "Noto Sans";
+            font-size: 14px;
+            font-weight: 400;
+            height: 20px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.item.position;
+            color: root.selected ? #C9CDD2 : #8A9199;
+            font-family: "Noto Sans";
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 400;
+            height: 20px;
+            vertical-alignment: center;
+        }
+    }
+
+    card-touch := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         mouse-cursor: pointer;
         clicked => {
             root.clicked(root.index);
         }
         scroll-event(event) => {
-            if (event.delta-y != 0px) {
-                // Always accept wheel over a card: it scrolls this card's
-                // text (clamped). The outer list scrolls via its scrollbar,
-                // keyboard navigation, or wheel over gaps/header/footer.
-                let max-offset: length = max(0px, root.item.content-h * 1px - viewport.height);
-                root.text-offset = max(0px, min(max-offset, root.text-offset - event.delta-y));
-                return accept;
+            root.handle-wheel(event.delta-y);
+            return accept;
+        }
+    }
+
+    // Per-card scrollbar: 4px track inside the 10px gutter between the
+    // text column and the delete button. Hidden when the text fits.
+    if root.has-overflow : Rectangle {
+        x: root.track-x;
+        y: root.text-y + 2px;
+        width: 4px;
+        height: 88px;
+        border-radius: 2px;
+        background: #0F1012;
+    }
+
+    if root.has-overflow : Rectangle {
+        x: root.track-x;
+        y: root.text-y + 2px + (88px - root.thumb-h) * root.thumb-ratio;
+        width: 4px;
+        height: root.thumb-h;
+        border-radius: 2px;
+        background: root.selected ? #AEB4BC : #596068;
+        opacity: root.selected ? 0.9 : 0.7;
+    }
+
+    gutter-touch := TouchArea {
+        x: root.gutter-x;
+        y: root.text-y;
+        width: 10px;
+        height: 92px;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.sb-dragging = true;
             }
-            reject
+            if (root.sb-dragging && (event.kind == PointerEventKind.down || event.kind == PointerEventKind.move)) {
+                if (root.max-scroll > 0px) {
+                    let th: length = root.thumb-h;
+                    let ratio: float = clamp((gutter-touch.mouse-y - 2px - th * 0.5) / max(1px, 88px - th), 0, 1);
+                    let off: length = ratio * root.max-scroll;
+                    text-flick.content-y = 0px - off;
+                }
+            } else if (event.kind == PointerEventKind.up) {
+                root.sb-dragging = false;
+            }
+        }
+        scroll-event(event) => {
+            root.outer-wheel(event.delta-y);
+            return accept;
         }
     }
 
+    // Delete button: 34px circle, 26px Material Symbols trash icon.
     del-bg := Rectangle {
-        x: root.width - 40px;
-        y: 8px;
-        width: 30px;
-        height: 30px;
-        border-radius: 15px;
-        background: del-touch.has-hover ? #2A2D31 : transparent;
-
-        // Google Material Symbols "delete" (outlined trash) icon.
-        Image {
-            x: 4px;
-            y: 4px;
-            width: 22px;
-            height: 22px;
-            source: @image-url("icons/delete.svg");
-            colorize: del-touch.has-hover ? #FFFFFF : #C9CDD2;
-            opacity: del-touch.has-hover ? 1.0 : (touch.has-hover ? 1.0 : 0.7);
-        }
+        x: root.delete-x;
+        y: root.text-y;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: del-touch.has-hover ? #26282C : transparent;
     }
 
-    // Topmost element: must be after del-bg so clicks on the trash icon reach it.
+    Image {
+        x: root.delete-x + 4px;
+        y: root.text-y + 4px;
+        width: 26px;
+        height: 26px;
+        source: @image-url("icons/delete.svg");
+        colorize: del-touch.has-hover ? #FFFFFF : #C9CDD2;
+        opacity: del-touch.has-hover ? 1.0 : (root.hovered ? 1.0 : 0.7);
+    }
+
     del-touch := TouchArea {
-        x: root.width - 40px;
-        y: 8px;
-        width: 30px;
-        height: 30px;
+        x: root.delete-x;
+        y: root.text-y;
+        width: 34px;
+        height: 34px;
         mouse-cursor: pointer;
         clicked => {
             root.deleted(root.index);
+        }
+        scroll-event(event) => {
+            root.handle-wheel(event.delta-y);
+            return accept;
         }
     }
 }
@@ -172,7 +243,7 @@ export component MainWindow inherits Window {
     title: "Clipboard History";
     width: 456px;
     height: 584px;
-    background: transparent;
+    background: #0A0B0D;
     no-frame: true;
     always-on-top: true;
 
@@ -183,6 +254,7 @@ export component MainWindow inherits Window {
     in-out property <string> filter-text: "";
     in-out property <bool> clear-armed: false;
     in-out property <bool> sb-dragging: false;
+    in-out property <int> reset-token: 0;
 
     callback item-clicked(int);
     callback item-deleted(int);
@@ -191,6 +263,17 @@ export component MainWindow inherits Window {
     callback close-requested();
     callback key-char(string);
     callback key-backspace();
+
+    property <int> raw-first-slot: floor(-list-flick.content-y / 144px);
+    property <int> first-slot: root.raw-first-slot < 0 ? 0 : (root.raw-first-slot > root.visible-count - 6 ? max(0, root.visible-count - 6) : root.raw-first-slot);
+    property <length> list-max-scroll: max(0px, list-flick.content-height - 502px);
+    property <length> sb-thumb-h: min(494px, max(30px, 494px * (502px / max(1px, list-flick.content-height))));
+    property <float> sb-ratio: clamp(-list-flick.content-y / max(1px, root.list-max-scroll), 0, 1);
+
+    function scroll-list-by(delta: length) {
+        let off: length = clamp(-list-flick.content-y - delta, 0px, root.list-max-scroll);
+        list-flick.content-y = 0px - off;
+    }
 
     function move-down() {
         if (root.selected-index < root.visible-count - 1) {
@@ -206,16 +289,18 @@ export component MainWindow inherits Window {
         root.scroll-to-selected();
     }
 
-    function scroll-to-selected() {
-        // Card height 132px + 8px spacing = 140px stride. content-y is the
-        // (<= 0) scroll offset; item top on screen = content-y + index*140.
-        let y: length = list-scroll.content-y + root.selected-index * 140px;
-        if (list-scroll.visible-height > 0px) {
-            if (y < 0px) {
-                list-scroll.content-y += 0px - y;
-            } else if (y + 132px > list-scroll.visible-height) {
-                list-scroll.content-y -= y + 132px - list-scroll.visible-height;
-            }
+    // Scroll the outer list by the minimum amount needed to show the
+    // selected card (matches LVGL's lv_obj_scroll_to_view, no animation).
+    public function scroll-to-selected() {
+        if (root.visible-count <= 0 || root.selected-index <= 0) {
+            list-flick.content-y = 0px;
+        } else {
+            let max-off: length = root.list-max-scroll;
+            let top: length = 2px + root.selected-index * 144px;
+            let bottom: length = top + 136px;
+            let cur: length = 0px - list-flick.content-y;
+            let target: length = top < cur ? top : (bottom > cur + 502px ? bottom - 502px : cur);
+            list-flick.content-y = 0px - clamp(target, 0px, max-off);
         }
     }
 
@@ -232,244 +317,298 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Transparent margin (8px) around the widget card allows its drop shadow.
-    widget := Rectangle {
-        x: 8px;
-        y: 8px;
-        width: parent.width - 16px;
-        height: parent.height - 16px;
+    // Panel: opaque #0A0B0D fills the whole 456x584 window, 1px #26282C
+    // border with 16px radius, 16px padding inside the border.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 456px;
+        height: 584px;
         border-radius: 16px;
         border-width: 1px;
-        border-color: #2A2D31;
-        background: #111214;
-        drop-shadow-blur: 22px;
-        drop-shadow-color: #000000B3;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-spread: 1px;
+        border-color: #26282C;
+        background: #0A0B0D;
+    }
 
-        VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+    Rectangle {
+        x: 17px;
+        y: 17px;
+        width: 422px;
+        height: 550px;
+        background: transparent;
 
-            // ---------- Slim header ----------
+        // ---------- Slim 36px header ----------
+        header := Rectangle {
+            x: 0;
+            y: 0;
+            width: 422px;
+            height: 36px;
+            background: transparent;
+
             HorizontalLayout {
-                horizontal-stretch: 1;
-                height: 26px;
-                spacing: 8px;
-                alignment: space-between;
+                x: 0;
+                y: -1px;
+                height: 36px;
+                spacing: 9px;
+                alignment: start;
 
-                HorizontalLayout {
-                    horizontal-stretch: 0;
-                    height: 26px;
-                    spacing: 8px;
-                    alignment: start;
-
-                    Text {
-                        horizontal-stretch: 0;
-                        height: 26px;
-                        vertical-alignment: center;
-                        text: "Clipboard History";
-                        color: #C9CDD2;
-                        font-family: "sans-serif";
-    font-size: 14px;
-                        font-weight: 600;
-                    }
-
-                    Text {
-                        horizontal-stretch: 0;
-                        height: 26px;
-                        vertical-alignment: center;
-                        text: root.total-count + " / 50";
-                        color: #8A9199;
-                        font-family: "sans-serif";
-    font-size: 12px;
-                    }
+                Text {
+                    height: 36px;
+                    vertical-alignment: center;
+                    text: "Clipboard History";
+                    color: #C9CDD2;
+                    font-family: "Noto Sans";
+                    font-size: 18px;
+                    font-weight: 700;
                 }
 
-                HorizontalLayout {
-                    horizontal-stretch: 0;
-                    height: 26px;
-                    spacing: 8px;
-                    alignment: end;
+                Text {
+                    height: 36px;
+                    vertical-alignment: center;
+                    text: root.total-count + " / 50";
+                    color: #8A9199;
+                    font-family: "Noto Sans";
+                    font-size: 14px;
+                    font-weight: 400;
+                }
+            }
 
-                    clear-btn := Rectangle {
-                        horizontal-stretch: 0;
-                        width: clear-label.width + 18px;
-                        height: 26px;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: root.clear-armed ? #C9CDD2 : transparent;
-                        background: root.clear-armed ? #232529 : (clear-touch.has-hover && root.total-count > 0 ? #1D1F23 : transparent);
-                        opacity: root.total-count == 0 ? 0.35 : 1.0;
+            // Right cluster: 196px wide, clear button right-aligned to
+            // 134px (86px normal / 134px armed), close button at x=162.
+            Rectangle {
+                x: 226px;
+                y: 0;
+                width: 196px;
+                height: 36px;
+                background: transparent;
 
-                        clear-label := Text {
-                            x: 9px;
-                            y: 5px;
-                            text: root.clear-armed ? "Confirm clear?" : "Clear all";
-                            font-family: "sans-serif";
-    font-size: 13px;
-                            font-weight: root.clear-armed ? 700 : 400;
-                            color: root.clear-armed ? #FFFFFF : (clear-touch.has-hover && root.total-count > 0 ? #C9CDD2 : #AEB4BC);
-                        }
+                clear-btn := Rectangle {
+                    // Right edge fixed at x=161 (just left of the close
+                    // button at x=162); grows leftwards from 86px to 134px
+                    // when armed for "Confirm clear?".
+                    x: root.clear-armed ? 27px : 75px;
+                    y: 1px;
+                    width: root.clear-armed ? 134px : 86px;
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.clear-armed ? #C9CDD2 : transparent;
+                    background: root.clear-armed ? #1E2024 : ((clear-touch.has-hover && root.total-count > 0) ? #1A1C1F : transparent);
+                    opacity: root.total-count == 0 ? 0.3 : 1.0;
 
-                        clear-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                if (root.total-count > 0) {
-                                    if (root.clear-armed) {
-                                        root.clear-armed = false;
-                                        root.clear-requested();
-                                    } else {
-                                        root.clear-armed = true;
-                                    }
+                    Text {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        text: root.clear-armed ? "Confirm clear?" : "Clear all";
+                        color: root.clear-armed ? #FFFFFF : ((clear-touch.has-hover && root.total-count > 0) ? #C9CDD2 : #AEB4BC);
+                        font-family: "Noto Sans";
+                        font-size: root.clear-armed ? 16px : 14px;
+                        font-weight: root.clear-armed ? 700 : 400;
+                    }
+
+                    clear-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.total-count > 0) {
+                                if (root.clear-armed) {
+                                    root.clear-armed = false;
+                                    root.clear-requested();
+                                } else {
+                                    root.clear-armed = true;
                                 }
                             }
                         }
                     }
+                }
 
-                    close-btn := Rectangle {
-                        horizontal-stretch: 0;
-                        width: 26px;
-                        height: 26px;
-                        border-radius: 8px;
-                        background: close-touch.has-hover ? #1D1F23 : transparent;
+                close-btn := Rectangle {
+                    x: 162px;
+                    y: 1px;
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: close-touch.has-hover ? #1A1C1F : transparent;
 
-                        // Google Material Symbols "close" icon.
-                        Image {
-                            x: 4px;
-                            y: 4px;
-                            width: 18px;
-                            height: 18px;
-                            source: @image-url("icons/close.svg");
-                            colorize: close-touch.has-hover ? #FFFFFF : #AEB4BC;
-                        }
+                    Image {
+                        x: 5px;
+                        y: 5px;
+                        width: 24px;
+                        height: 24px;
+                        source: @image-url("icons/close.svg");
+                        colorize: close-touch.has-hover ? #FFFFFF : #AEB4BC;
+                    }
 
-                        close-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.close-requested();
-                            }
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.close-requested();
                         }
                     }
                 }
             }
 
-            // ---------- List / empty state ----------
-            list-area := Rectangle {
-                vertical-stretch: 1;
+            // Drag the window from the left header region (title + count
+            // + empty space); buttons on the right stay clickable.
+            WindowMoveArea {
+                x: 0;
+                y: 0;
+                width: 226px;
+                height: 36px;
+            }
+        }
+
+        // ---------- List row: 406px list + 4px gap + 12px scrollbar gutter ----------
+        Rectangle {
+            x: 0;
+            y: 48px;
+            width: 422px;
+            height: 502px;
+            background: transparent;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 406px;
+                height: 502px;
+                clip: true;
                 background: transparent;
 
-            list-scroll := ScrollView {
-                width: parent.width;
-                height: parent.height;
-                vertical-scrollbar-policy: always-off;
+                list-flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    interactive: false;
+                    mouse-drag-pan-enabled: false;
+                    content-width: 406px;
+                    content-height: root.visible-count == 0 ? 502px : (4px + root.visible-count * 136px + max(0, root.visible-count - 1) * 8px);
 
-                VerticalLayout {
-                    padding-top: 2px;
-                    padding-bottom: 2px;
-                    spacing: 8px;
-                    alignment: start;
+                    // Virtualized list: only 6 ClipCard instances exist
+                    // (502px viewport / 144px stride = at most 5 visible).
+                    // This keeps first-show layout and rendering at a few
+                    // milliseconds instead of shaping all 50 entries.
+                    if root.visible-count > 0 : Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 406px;
+                        height: 4px + root.visible-count * 136px + max(0, root.visible-count - 1) * 8px;
+                        background: transparent;
 
-                    for entry[idx] in root.entries : ClipCard {
-                        item: entry;
-                        index: idx;
-                        selected: idx == root.selected-index;
-                        clicked(i) => {
-                            root.clear-armed = false;
-                            root.selected-index = i;
-                            root.item-clicked(i);
-                        }
-                        deleted(i) => {
-                            root.clear-armed = false;
-                            root.item-deleted(i);
+                        for slot in 6 : ClipCard {
+                            visible: root.first-slot + slot < root.visible-count;
+                            x: 0px;
+                            y: 2px + min(root.visible-count - 1, root.first-slot + slot) * 144px;
+                            width: 406px;
+                            item: root.entries[min(root.visible-count - 1, root.first-slot + slot)];
+                            index: min(root.visible-count - 1, root.first-slot + slot);
+                            reset-token: root.reset-token;
+                            selected: min(root.visible-count - 1, root.first-slot + slot) == root.selected-index;
+                            clicked(i) => {
+                                root.clear-armed = false;
+                                root.selected-index = i;
+                                root.item-clicked(i);
+                            }
+                            deleted(i) => {
+                                root.clear-armed = false;
+                                root.item-deleted(i);
+                            }
+                            wheel-residual(d) => {
+                                root.scroll-list-by(d);
+                            }
+                            outer-wheel(d) => {
+                                root.scroll-list-by(d < -20px ? -44px : (d > 20px ? 44px : d));
+                            }
                         }
                     }
 
-                    if root.visible-count == 0: empty-state := Rectangle {
-                        height: 380px;
-                        background: transparent;
+                if root.visible-count == 0 : Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 406px;
+                    height: 502px;
+                    background: transparent;
 
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 10px;
-                            padding: 24px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding: 24px;
 
-                            Text {
-                                horizontal-alignment: center;
-                                text: root.filter-text == "" ? "Nothing copied yet" : "No matches";
-                                color: #C9CDD2;
-                                font-family: "sans-serif";
-    font-size: 16px;
-                                font-weight: 600;
-                            }
+                        Text {
+                            horizontal-alignment: center;
+                            text: root.filter-text == "" ? "Nothing copied yet" : "No matches";
+                            color: #C9CDD2;
+                            font-family: "Noto Sans";
+                            font-size: 22px;
+                            font-weight: 700;
+                        }
 
-                            Text {
-                                horizontal-alignment: center;
-                                text: root.filter-text == "" ? "Copy text and it will appear here." : "No entries match \"" + root.filter-text + "\".";
-                                color: #8A9199;
-                                font-family: "sans-serif";
-    font-size: 13px;
-                                wrap: word-wrap;
-                            }
+                        Text {
+                            horizontal-alignment: center;
+                            text: root.filter-text == "" ? "Copy text and it will appear here." : "No entries match \"" + root.filter-text + "\".";
+                            color: #8A9199;
+                            font-family: "Noto Sans";
+                            font-size: 14px;
+                            font-weight: 400;
+                            wrap: word-wrap;
                         }
                     }
                 }
             }
+            }
 
-            // Proper scrollbar for the outer list: visible track + thumb
-            // sized to the visible fraction, draggable to scroll.
-            sb-track := Rectangle {
-                x: parent.width - 6px;
+            // Outer list scrollbar: 6px track (x=413) centered in the
+            // 12px gutter (x=410), 4px top/bottom inset, 30px min thumb.
+            if root.list-max-scroll > 0px : Rectangle {
+                x: 413px;
                 y: 4px;
-                width: 5px;
-                height: parent.height - 8px;
+                width: 6px;
+                height: 494px;
                 border-radius: 3px;
-                background: #1A1C1F;
-                opacity: list-scroll.content-height > list-scroll.visible-height ? 1.0 : 0.0;
+                background: #0F1012;
 
                 Rectangle {
-                    width: 5px;
+                    x: 0px;
+                    y: (494px - root.sb-thumb-h) * root.sb-ratio;
+                    width: 6px;
+                    height: root.sb-thumb-h;
                     border-radius: 3px;
-                    background: sb-touch.has-hover || root.sb-dragging ? #9BA1A8 : #596068;
-                    height: max(30px, parent.height * (list-scroll.visible-height / max(1px, list-scroll.content-height)));
-                    y: (parent.height - max(30px, parent.height * (list-scroll.visible-height / max(1px, list-scroll.content-height)))) * clamp(-list-scroll.content-y / max(1px, list-scroll.content-height - list-scroll.visible-height), 0, 1);
+                    background: (sb-touch.has-hover || root.sb-dragging) ? #9BA1A8 : #596068;
                 }
             }
 
             sb-touch := TouchArea {
-                x: parent.width - 10px;
+                x: 410px;
                 y: 0px;
-                width: 10px;
-                height: parent.height;
+                width: 12px;
+                height: 502px;
                 mouse-cursor: pointer;
-                enabled: list-scroll.content-height > list-scroll.visible-height;
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                         root.sb-dragging = true;
                     }
                     if (root.sb-dragging && (event.kind == PointerEventKind.down || event.kind == PointerEventKind.move)) {
-                        let track-h: length = parent.height - 8px;
-                        let max-off: length = max(0px, list-scroll.content-height - list-scroll.visible-height);
-                        let ratio: float = clamp((sb-touch.mouse-y - 4px) / max(1px, track-h), 0, 1);
-                        list-scroll.content-y = -ratio * max-off;
+                        if (root.list-max-scroll > 0px) {
+                            let th: length = root.sb-thumb-h;
+                            let ratio: float = clamp((sb-touch.mouse-y - 4px - th * 0.5) / max(1px, 494px - th), 0, 1);
+                            let off: length = ratio * root.list-max-scroll;
+                            list-flick.content-y = 0px - off;
+                        }
                     } else if (event.kind == PointerEventKind.up) {
                         root.sb-dragging = false;
                     }
                 }
-            }
-            }
-
-            // ---------- Footer hint (single subtle line) ----------
-            Text {
-                text: root.filter-text == "" ? "↑ ↓ Navigate     Enter Paste     Esc Close" : "Filter: \"" + root.filter-text + "\"     Backspace deletes     Esc closes";
-                color: #8A9199;
-                font-family: "sans-serif";
-    font-size: 12px;
-                overflow: elide;
+                scroll-event(event) => {
+                    return accept;
+                }
             }
         }
     }
 
+    // Keyboard: Up/Down select, PageUp/PageDown jump 5, Enter pastes
+    // the selected entry, Esc hides, Backspace edits filter, printable
+    // characters type-to-filter.
     scope := FocusScope {
         key-pressed(event) => {
             root.clear-armed = false;
@@ -480,7 +619,9 @@ export component MainWindow inherits Window {
                 root.move-up();
                 return accept;
             } else if (event.text == Key.Return) {
-                root.activate-selected();
+                if (root.visible-count > 0) {
+                    root.activate-selected();
+                }
                 return accept;
             } else if (event.text == Key.Escape) {
                 root.close-requested();
@@ -489,12 +630,16 @@ export component MainWindow inherits Window {
                 root.key-backspace();
                 return accept;
             } else if (event.text == Key.PageDown) {
-                root.selected-index = min(root.visible-count - 1, root.selected-index + 5);
-                root.scroll-to-selected();
+                if (root.visible-count > 0) {
+                    root.selected-index = min(root.visible-count - 1, root.selected-index + 5);
+                    root.scroll-to-selected();
+                }
                 return accept;
             } else if (event.text == Key.PageUp) {
-                root.selected-index = max(0, root.selected-index - 5);
-                root.scroll-to-selected();
+                if (root.visible-count > 0) {
+                    root.selected-index = max(0, root.selected-index - 5);
+                    root.scroll-to-selected();
+                }
                 return accept;
             } else if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;

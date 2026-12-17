@@ -11,15 +11,23 @@ keywords = ["clipboard", "history", "linux", "x11", "wayland"]
 categories = ["gui"]
 
 [dependencies]
-slint = "1"
+# Slint with the Skia CPU rasterizer: highest-quality 2D antialiasing and
+# text rendering. Disable default features (femtovg/software renderers,
+# accessibility, system-tray) to keep the binary as small as possible.
+slint = { version = "1", default-features = false, features = ["compat-1-2", "backend-winit", "renderer-skia-software", "raw-window-handle-06"] }
+raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
 arboard = "3"
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [build-dependencies]
 slint-build = "1"
 
 [profile.release]
 strip = true
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

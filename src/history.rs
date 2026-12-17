@@ -221,8 +221,7 @@ pub fn format_time(ts: i64) -> String {
     let Some(dt_utc) = DateTime::from_timestamp(ts, 0) else {
         return String::new();
     };
-    let dt: DateTime<Local> = Local
-        .from_utc_datetime(&dt_utc.naive_utc());
+    let dt: DateTime<Local> = Local.from_utc_datetime(&dt_utc.naive_utc());
     let now = Local::now();
     if dt.date_naive() == now.date_naive() {
         dt.format("%H:%M today").to_string()
@@ -250,10 +249,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "win-clip-history-test-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("win-clip-history-test-{}-{n}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let mut s = HistoryStore {
             entries: Vec::new(),

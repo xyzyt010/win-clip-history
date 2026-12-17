@@ -140,8 +140,12 @@ install -m 0644 win-clip-history.desktop \
 if [[ "${NO_AUTOSTART:-}" != "1" ]]; then
   mkdir -p "$HOME/.config/autostart"
   echo "==> installing autostart entry (~/.config/autostart)"
-  install -m 0644 win-clip-history.desktop \
-    "$HOME/.config/autostart/win-clip-history.desktop"
+  # Autostart runs the daemon hidden in the background (no args); the
+  # application-menu entry uses --toggle so it also works when no daemon
+  # is running yet (starts and shows on the first click).
+  sed 's|^Exec=.*|Exec=win-clip-history|' win-clip-history.desktop \
+    > "$HOME/.config/autostart/win-clip-history.desktop"
+  chmod 0644 "$HOME/.config/autostart/win-clip-history.desktop"
 else
   echo "==> skipping autostart (NO_AUTOSTART=1)"
 fi

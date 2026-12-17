@@ -4,6 +4,8 @@ mod hotkey;
 
 use history::{data_dir, format_time, HistoryStore};
 use slint::{ComponentHandle, ModelRc, VecModel};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -13,15 +15,56 @@ use std::time::Duration;
 slint::include_modules!();
 
 type SharedStore = Arc<Mutex<HistoryStore>>;
+// Hash of (filter, entries) currently pushed into the Slint model. Lets a
+// repeated show skip rebuilding all cards/layout when nothing changed.
+type SigCache = Arc<Mutex<Option<u64>>>;
+// Last on-screen position of the widget, restored on the next show (some
+// X11 window managers reset an unmapped/remapped window to 0,0).
+static LAST_POS: Mutex<Option<slint::PhysicalPosition>> = Mutex::new(None);
+
+fn save_position(ui: &MainWindow) {
+    if ui.window().is_visible() {
+        let pos = ui.window().position();
+        if std::env::var_os("WIN_CLIP_TIMING").is_some() {
+            eprintln!("win-clip-history: saved position {pos:?}");
+        }
+        if let Ok(mut g) = LAST_POS.lock() {
+            *g = Some(pos);
+        }
+    }
+}
+
+fn restore_position(ui: &MainWindow) {
+    if let Ok(g) = LAST_POS.lock() {
+        if let Some(pos) = *g {
+            if std::env::var_os("WIN_CLIP_TIMING").is_some() {
+                eprintln!("win-clip-history: restoring position {pos:?}");
+            }
+            ui.window().set_position(pos);
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // UI helpers (all run on the Slint main/UI thread unless noted)
 // ---------------------------------------------------------------------------
 
-fn refresh_ui(ui: &MainWindow, store: &SharedStore) {
+fn history_signature(store: &HistoryStore, filter: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    filter.hash(&mut h);
+    store.entries.len().hash(&mut h);
+    for e in &store.entries {
+        e.timestamp.hash(&mut h);
+        e.text.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn refresh_ui(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
     let filter = ui.get_filter_text().to_string();
-    let (items, total) = {
+    let (items, total, sig) = {
         let guard = store.lock().unwrap();
+        let sig = history_signature(&guard, &filter);
         let filtered = guard.filtered(&filter);
         let items: Vec<ClipItem> = filtered
             .iter()
@@ -36,11 +79,10 @@ fn refresh_ui(ui: &MainWindow, store: &SharedStore) {
                     text: full.into(),
                     meta: format!("{}  {} chars", format_time(e.timestamp), chars).into(),
                     position: format!("#{}", i + 1).into(),
-                    content_h: est_content_h(&e.text),
                 }
             })
             .collect();
-        (items, guard.entries.len())
+        (items, guard.entries.len(), sig)
     };
     let visible = items.len() as i32;
     ui.set_entries(ModelRc::new(VecModel::from(items)));
@@ -54,42 +96,75 @@ fn refresh_ui(ui: &MainWindow, store: &SharedStore) {
     } else if sel >= visible {
         ui.set_selected_index(visible - 1);
     }
-}
-
-/// Estimated pixel height of an entry's wrapped text in a card viewport
-/// (346px wide, 16px font ≈ 44 chars/line, ≈25px per line). Used to clamp
-/// per-card text scrolling; Slint's Text height does not reliably report
-/// wrapped-content height in this layout.
-fn est_content_h(text: &str) -> i32 {
-    let mut lines: i32 = 0;
-    for para in text.split('\n') {
-        let n = para.chars().count() as i32;
-        lines += if n == 0 { 1 } else { (n + 43) / 44 };
+    if let Ok(mut cache) = sig_cache.lock() {
+        *cache = Some(sig);
     }
-    lines * 25
 }
 
-fn show_ui(ui: &MainWindow, store: &SharedStore) {
-    // Capture the target app's window class while it still has focus,
-    // so paste-chord selection doesn't depend on post-hide focus.
+fn show_ui(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
+    // Capture the target app's window id + class while it still has
+    // focus, before the panel takes focus. Direct X11 query, so instant.
     clipboard::remember_focused_class();
+    let had_filter = !ui.get_filter_text().is_empty();
+    let wanted_sig = {
+        let guard = store.lock().unwrap();
+        history_signature(&guard, "")
+    };
+    let cached_sig = sig_cache.lock().ok().and_then(|c| *c);
+    // The model was already built at startup (or at the last refresh).
+    // Only rebuild all cards when the history or filter actually changed;
+    // repeated shows then only remap/re-render the cached layout.
+    let need_refresh = had_filter || cached_sig != Some(wanted_sig);
     ui.set_filter_text("".into());
     ui.set_clear_armed(false);
     ui.set_selected_index(0);
-    refresh_ui(ui, store);
+    if need_refresh {
+        refresh_ui(ui, store, sig_cache);
+    }
+    ui.set_reset_token(ui.get_reset_token().wrapping_add(1));
     ui.show().ok();
+    // Re-map at the position the user last dragged the widget to.
+    restore_position(ui);
     ui.invoke_request_focus();
+    ui.invoke_scroll_to_selected();
+    // Explicitly focus the widget window on X11 (retry once it is mapped)
+    // so keyboard navigation works immediately on the first press and
+    // clicks always reach the widget even without a WM focus handoff.
+    ensure_panel_focus(ui, 4);
+}
+
+fn ensure_panel_focus(ui: &MainWindow, attempts_left: u32) {
+    if clipboard::focus_panel(&ui.window()) {
+        // Once the WM has mapped/placed the window, re-apply the saved
+        // position so a moved widget reopens exactly where it was.
+        restore_position(ui);
+        ui.invoke_request_focus();
+        return;
+    }
+    if attempts_left == 0 {
+        return;
+    }
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(8), move || {
+        if let Some(ui) = weak.upgrade() {
+            if ui.window().is_visible() {
+                ensure_panel_focus(&ui, attempts_left - 1);
+            }
+        }
+    });
 }
 
 fn hide_ui(ui: &MainWindow) {
+    save_position(ui);
     ui.hide().ok();
+    clipboard::restore_focus_to_target();
 }
 
-fn toggle_ui(ui: &MainWindow, store: &SharedStore) {
+fn toggle_ui(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
     if ui.window().is_visible() {
         hide_ui(ui);
     } else {
-        show_ui(ui, store);
+        show_ui(ui, store, sig_cache);
     }
 }
 
@@ -109,51 +184,49 @@ fn activate_visible(
     };
     let Some(text) = text else { return };
 
+    let timing = std::env::var_os("WIN_CLIP_TIMING").is_some();
+    let t0 = std::time::Instant::now();
+
     // Remember this text ourselves so the watcher does not treat our own
-    // write-back as a fresh copy (it will dedup to the top anyway, but
-    // this also avoids timestamp churn).
+    // write-back as a fresh copy.
     *last_seen.lock().unwrap() = text.clone();
-    {
-        let mut guard = store.lock().unwrap();
-        guard.push(&text); // move-to-top + persist
-    }
-    let ok = clipboard::set_text(&text);
-    if !ok {
+
+    // 1) Put the selected entry on the clipboard (in-process X11 selection,
+    //    kept alive by the daemon; PRIMARY mirroring is off the hot path).
+    let clip_ok = clipboard::set_text(&text);
+    if !clip_ok {
         eprintln!("win-clip-history: WARNING could not write selected entry to clipboard");
     }
-    hide_ui(ui);
-    // Selecting an entry does both: it is now the latest clipboard text
-    // (above), AND it is typed directly into the app that had focus.
-    spawn_inject(text);
-}
+    let clip_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-/// Hide-then-type: after the panel closes, focus returns to the app the
-/// user was in; wait briefly for that focus switch to settle, then
-/// inject the selected text as keystrokes at the lowest level available.
-fn spawn_inject(text: String) {
-    // Opt out with WIN_CLIP_NO_INJECT=1 for copy-only behaviour.
-    if std::env::var_os("WIN_CLIP_NO_INJECT").is_some() {
-        return;
+    // 2) Hide the panel, then paste immediately into the app that had
+    //    focus: direct XTEST key chord on our X11 connection (no
+    //    subprocess, no fixed sleep), or short compositor delay on Wayland.
+    //    (Hide directly rather than hide_ui() so no extra focus request
+    //    is queued before paste_now()'s focus restore + chord.)
+    save_position(ui);
+    ui.hide().ok();
+    let pasted = clipboard::paste_now(&text);
+    let paste_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // 3) Move-to-top + persist history after the paste has been dispatched,
+    //    so disk I/O never delays the paste.
+    {
+        let mut guard = store.lock().unwrap();
+        guard.push(&text);
     }
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(180));
-        let ok = clipboard::inject_text(&text);
+
+    if timing {
         eprintln!(
-            "win-clip-history: inject into focused app: {} ({} chars)",
-            if ok {
-                "ok"
-            } else {
-                "FAILED (text is still on the clipboard — paste with Ctrl+V)"
-            },
-            text.chars().count()
+            "win-clip-history: timing clipboard={clip_ms:.2}ms paste_sent={paste_ms:.2}ms total={:.2}ms pasted={pasted}",
+            t0.elapsed().as_secs_f64() * 1000.0
         );
-    });
+    }
 }
 
-/// Delete one entry (per-item ×). Never touches the system clipboard and
-/// never copies the entry — the panel stays open. Selection is clamped
-/// by `refresh_ui`.
-fn delete_visible(ui: &MainWindow, store: &SharedStore, visible_index: i32) {
+/// Delete one entry (per-item trash icon). Never touches the system
+/// clipboard and never copies the entry — the panel stays open.
+fn delete_visible(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache, visible_index: i32) {
     eprintln!("win-clip-history: delete_visible idx={visible_index}");
     let filter = ui.get_filter_text().to_string();
     let text: Option<String> = {
@@ -170,14 +243,14 @@ fn delete_visible(ui: &MainWindow, store: &SharedStore, visible_index: i32) {
         }
     }
     ui.set_clear_armed(false);
-    refresh_ui(ui, store);
+    refresh_ui(ui, store, sig_cache);
+    ui.invoke_scroll_to_selected();
 }
 
 /// Two-step-confirmed Clear all (armed state lives in the UI; this runs
 /// only on the confirming second click). Clears stored history and
 /// persists the empty list; the system clipboard itself is NOT wiped.
-/// The panel stays open showing the empty state.
-fn clear_all(ui: &MainWindow, store: &SharedStore) {
+fn clear_all(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
     {
         let mut guard = store.lock().unwrap();
         guard.clear();
@@ -185,7 +258,8 @@ fn clear_all(ui: &MainWindow, store: &SharedStore) {
     ui.set_filter_text("".into());
     ui.set_clear_armed(false);
     ui.set_selected_index(0);
-    refresh_ui(ui, store);
+    refresh_ui(ui, store, sig_cache);
+    ui.invoke_scroll_to_selected();
 }
 
 // ---------------------------------------------------------------------------
@@ -218,18 +292,11 @@ fn try_send_to_existing(path: &PathBuf, command: &str) -> bool {
     }
 }
 
-fn spawn_socket_listener<F>(path: PathBuf, on_command: F)
+fn spawn_socket_listener<F>(listener: UnixListener, on_command: F)
 where
     F: Fn(String) + Send + 'static,
 {
     std::thread::spawn(move || {
-        let listener = match UnixListener::bind(&path) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("win-clip-history: cannot bind control socket {path:?}: {e}");
-                return;
-            }
-        };
         for stream in listener.incoming() {
             match stream {
                 Ok(mut s) => {
@@ -255,9 +322,9 @@ fn print_help() {
         "win-clip-history — Windows Win+V clipboard history for Linux Mint X11\n\
 \n\
 USAGE:\n  \
-  win-clip-history            Run in background: watch clipboard + Super+V hotkey\n  \
+  win-clip-history            Run in background (or toggle if already running)\n  \
   win-clip-history --show     Show the panel (or, if not running, start & show)\n  \
-  win-clip-history --toggle   Toggle the panel via the running instance\n  \
+  win-clip-history --toggle   Toggle the panel (if not running, start & show)\n  \
   win-clip-history --hide     Hide the panel via the running instance\n  \
   win-clip-history --no-hotkey  Skip the X11 Super+V grab (for Wayland/tests)\n  \
   win-clip-history --no-watcher Skip clipboard polling\n  \
@@ -266,11 +333,22 @@ USAGE:\n  \
 \n\
 Single instance: the first process both watches the clipboard and listens\n\
 for Super+V / the control socket. Later invocations just send a command to\n\
-that process and exit."
+that process and exit. A fresh --toggle/--show invocation shows the widget\n\
+on the very first press."
     );
 }
 
 fn main() {
+    // Match the LVGL edition's exact 456x584 physical-pixel layout on X11:
+    // winit otherwise scales the whole UI by Xft.dpi/96 (e.g. 1.104 at
+    // Xft.dpi=106), making the widget 505x645 instead of 456x584. Users who
+    // explicitly want HiDPI scaling can still set WINIT_X11_SCALE_FACTOR.
+    if std::env::var_os("WINIT_X11_SCALE_FACTOR").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && std::env::var_os("DISPLAY").is_some()
+    {
+        std::env::set_var("WINIT_X11_SCALE_FACTOR", "1");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
@@ -283,10 +361,10 @@ fn main() {
     let want_show = args.iter().any(|a| a == "--show");
     let want_toggle = args.iter().any(|a| a == "--toggle");
     let want_hide = args.iter().any(|a| a == "--hide");
-    let no_hotkey = args.iter().any(|a| a == "--no-hotkey")
-        || std::env::var("WIN_CLIP_NO_HOTKEY").is_ok();
-    let no_watcher = args.iter().any(|a| a == "--no-watcher")
-        || std::env::var("WIN_CLIP_NO_WATCHER").is_ok();
+    let no_hotkey =
+        args.iter().any(|a| a == "--no-hotkey") || std::env::var("WIN_CLIP_NO_HOTKEY").is_ok();
+    let no_watcher =
+        args.iter().any(|a| a == "--no-watcher") || std::env::var("WIN_CLIP_NO_WATCHER").is_ok();
 
     // --- Single-instance check -------------------------------------------
     let sock = socket_path();
@@ -303,13 +381,22 @@ fn main() {
         eprintln!("win-clip-history: sent '{command}' to running instance ({sock:?})");
         return;
     }
-    // Stale socket from a crashed instance: remove and rebind below.
+    // Stale socket from a crashed instance: remove and bind below.
     if sock.exists() {
         let _ = std::fs::remove_file(&sock);
     }
     if let Some(parent) = sock.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    // Bind the control socket BEFORE creating/showing the UI so the very
+    // first hotkey press can never race startup and spawn a second process.
+    let listener = match UnixListener::bind(&sock) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            eprintln!("win-clip-history: cannot bind control socket {sock:?}: {e}");
+            None
+        }
+    };
 
     // --- Shared state ------------------------------------------------------
     let store: SharedStore = Arc::new(Mutex::new(HistoryStore::load()));
@@ -323,6 +410,7 @@ fn main() {
         );
     }
     let last_seen: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let sig_cache: SigCache = Arc::new(Mutex::new(None));
 
     // Seed last_seen with whatever is already on the clipboard so we do
     // not immediately record it as a brand-new copy on startup.
@@ -334,12 +422,12 @@ fn main() {
 
     // --- UI ----------------------------------------------------------------
     let ui = MainWindow::new().expect("failed to create clipboard history window");
-    refresh_ui(&ui, &store);
+    refresh_ui(&ui, &store, &sig_cache);
 
     // Weak handle for callbacks / threads.
     let ui_weak = ui.as_weak();
 
-    // Mouse click on a card.
+    // Mouse click on a card (left click: select + copy + paste instantly).
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();
@@ -350,13 +438,14 @@ fn main() {
             }
         });
     }
-    // Per-item delete (× on a card). Does not copy.
+    // Per-item delete (trash icon). Does not copy.
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();
+        let sig_c = sig_cache.clone();
         ui.on_item_deleted(move |idx| {
             if let Some(ui) = weak.upgrade() {
-                delete_visible(&ui, &store_c, idx);
+                delete_visible(&ui, &store_c, &sig_c, idx);
             }
         });
     }
@@ -364,13 +453,14 @@ fn main() {
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();
+        let sig_c = sig_cache.clone();
         ui.on_clear_requested(move || {
             if let Some(ui) = weak.upgrade() {
-                clear_all(&ui, &store_c);
+                clear_all(&ui, &store_c, &sig_c);
             }
         });
     }
-    // Enter key.
+    // Enter key (keyboard selection).
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();
@@ -395,6 +485,7 @@ fn main() {
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();
+        let sig_c = sig_cache.clone();
         ui.on_key_char(move |ch| {
             if let Some(ui) = weak.upgrade() {
                 let mut f = ui.get_filter_text().to_string();
@@ -402,15 +493,16 @@ fn main() {
                 ui.set_filter_text(f.into());
                 ui.set_clear_armed(false);
                 ui.set_selected_index(0);
-                refresh_ui(&ui, &store_c);
+                refresh_ui(&ui, &store_c, &sig_c);
+                ui.invoke_scroll_to_selected();
             }
         });
     }
-    // Backspace in filter. If filter already empty, Backspace closes
-    // (harmless, matches "type to filter" mental model less — so just no-op).
+    // Backspace in filter.
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();
+        let sig_c = sig_cache.clone();
         ui.on_key_backspace(move || {
             if let Some(ui) = weak.upgrade() {
                 let mut f = ui.get_filter_text().to_string();
@@ -418,24 +510,27 @@ fn main() {
                 ui.set_filter_text(f.into());
                 ui.set_clear_armed(false);
                 ui.set_selected_index(0);
-                refresh_ui(&ui, &store_c);
+                refresh_ui(&ui, &store_c, &sig_c);
+                ui.invoke_scroll_to_selected();
             }
         });
     }
 
     // --- Control socket listener (--show / --toggle / --hide) -------------
-    {
+    if let Some(listener) = listener {
         let weak = ui_weak.clone();
         let store_c = store.clone();
-        spawn_socket_listener(sock.clone(), move |cmd| {
+        let sig_c = sig_cache.clone();
+        spawn_socket_listener(listener, move |cmd| {
             let weak2 = weak.clone();
             let store2 = store_c.clone();
+            let sig2 = sig_c.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak2.upgrade() {
                     match cmd.as_str() {
-                        "show" => show_ui(&ui, &store2),
+                        "show" => show_ui(&ui, &store2, &sig2),
                         "hide" => hide_ui(&ui),
-                        _ => toggle_ui(&ui, &store2),
+                        _ => toggle_ui(&ui, &store2, &sig2),
                     }
                 }
             });
@@ -447,6 +542,7 @@ fn main() {
         let weak = ui_weak.clone();
         let store_c = store.clone();
         let seen_c = last_seen.clone();
+        let sig_c = sig_cache.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(500));
             let Some(text) = clipboard::get_text() else {
@@ -469,9 +565,14 @@ fn main() {
             if changed {
                 let weak2 = weak.clone();
                 let store2 = store_c.clone();
+                let sig2 = sig_c.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
-                        refresh_ui(&ui, &store2);
+                        // Refresh only while visible; hidden copies cost zero
+                        // UI work and show() rebuilds if the hash changed.
+                        if ui.window().is_visible() {
+                            refresh_ui(&ui, &store2, &sig2);
+                        }
                     }
                 });
             }
@@ -482,12 +583,14 @@ fn main() {
     if !no_hotkey {
         let weak = ui_weak.clone();
         let store_c = store.clone();
+        let sig_c = sig_cache.clone();
         hotkey::spawn_super_v(move || {
             let weak2 = weak.clone();
             let store2 = store_c.clone();
+            let sig2 = sig_c.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak2.upgrade() {
-                    toggle_ui(&ui, &store2);
+                    toggle_ui(&ui, &store2, &sig2);
                 }
             });
         });
@@ -495,9 +598,13 @@ fn main() {
         eprintln!("win-clip-history: hotkey disabled (--no-hotkey)");
     }
 
-    // --- Event loop ---------------------------------------------------------
-    if want_show {
-        show_ui(&ui, &store);
+    // A fresh --toggle / --show invocation must show the widget on the
+    // very FIRST press (previously a fresh --toggle started hidden, so the
+    // first Super+Shift+V did nothing). Plain no-arg startup (autostart)
+    // stays hidden in the background; --hide also starts hidden.
+    let start_shown = want_show || want_toggle;
+    if start_shown {
+        show_ui(&ui, &store, &sig_cache);
     }
     eprintln!("win-clip-history: running. Press Super+V to toggle clipboard history.");
     // Daemon mode: plain run_event_loop() exits when the (only) window is

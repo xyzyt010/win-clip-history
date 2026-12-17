@@ -9,19 +9,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Selecting an entry now also types it directly into the focused app
-  (ydotool/uinput → xdotool on X11, wtype → ydotool on Wayland), in addition
-  to making it the latest clipboard text. Opt out with `WIN_CLIP_NO_INJECT=1`;
-  force a backend with `WIN_CLIP_INJECT_TOOL`.
+- **Rust + Slint widget rebuilt with the Skia renderer** to match the LVGL
+  edition on the machine exactly: 456x584 rounded `#0A0B0D` panel, 36px
+  header with `Clear all` two-step confirm and Material close icon, 406x136
+  cards (`#131416` / hover `#1A1C1F` / selected `#1E2024`, 2px `#C9CDD2`
+  selected border), 17px Noto Sans white previews, 14px meta / 13px position
+  without bullet separators, 26px Material trash icon, per-card side-gutter
+  scrollbar (4px track, 30px/12px clamped thumb, exact wrapped height via
+  Flickable), outer 6px scrollbar gutter, centered empty state, no footer.
+- **Direct X11 XTEST paste + focus restore**: selecting an entry now sets the
+  X11 clipboard in-process (persistent arboard instance), restores input
+  focus to the previously focused window, and sends one synthetic paste
+  chord (`Ctrl+V` / `Ctrl+Shift+V` for terminals / `Shift+Insert` for xterm)
+  over the existing X11 connection — no subprocess, no fixed 180ms sleep.
+  Typical timing: clipboard write <0.2ms, paste sent ~1ms. Wayland keeps the
+  helper-tool path with a 35ms compositor focus-return delay.
+- **Focus capture without subprocesses**: the focused window id + WM_CLASS
+  are read directly with x11rb (no xdotool/xprop per show); the widget
+  explicitly takes keyboard focus after showing (retrying until mapped) so
+  clicks and keyboard navigation work on the first press.
+- **Window dragging**: `WindowMoveArea` over the header moves the borderless
+  widget under X11/Wayland window managers.
+- `--toggle` / `--show` on a fresh start now show the widget immediately on
+  the very first press (previously a fresh `--toggle` started hidden, so the
+  first `Super+Shift+V` did nothing). The control socket is bound before the
+  UI is created, removing the startup race; plain no-arg startup/autostart
+  still starts hidden, and the menu entry uses `--toggle`.
+- **Fast, efficient rendering**: the list is virtualized to 6 reusable
+  `ClipCard` instances (only the visible rows are shaped/rendered) and a
+  repeated show skips rebuilding the model when the history hash is
+  unchanged. On a real XFCE session a fresh `--toggle` maps the 50-entry
+  widget in ~125-140 ms (including process startup); subsequent shows are
+  near-instant.
+- **Position persistence**: the widget remembers the position it was dragged
+  to and restores it on the next show (some X11 window managers reset
+  unmapped/remapped windows). X11 scale is pinned to 1.0 by default so the
+  physical layout stays exactly 456x584 even at `Xft.dpi=106`; export
+  `WINIT_X11_SCALE_FACTOR` to opt into HiDPI scaling.
+- `WIN_CLIP_TIMING=1` logs clipboard/paste timings; `WIN_CLIP_NO_INJECT=1`
+  copy-only mode retained.
+- Size-optimized release profile (`opt-level = "z"`, fat LTO, stripped,
+  panic abort): ~14.4 MB vs ~23 MB before, limited by statically linked Skia.
+- Selecting an entry now also pastes it directly into the focused app
+  (ydotool/uinput → xdotool on X11 fallback, wtype → ydotool on Wayland), in
+  addition to making it the latest clipboard text. Opt out with
+  `WIN_CLIP_NO_INJECT=1`; force a backend with `WIN_CLIP_INJECT_TOOL`.
 - Proper custom scrollbar for the outer list (visible track + draggable
   thumb), plus a per-card scroll-position thumb inside every entry card.
 
 ### Changed
 
-- Per-item delete is now the Google Material Symbols outlined trash icon
-  (22px), and the header close button uses the Material Symbols close icon.
-- Larger text throughout (16px previews in native system font via
-  fontconfig `sans-serif`) and taller cards so preview lines never clip.
+- Header drag moves the widget; clear button right edge sits just left of the
+  close button and grows leftwards to 134px when armed for "Confirm clear?".
+- Filtering and list scrolling follow LVGL behaviour: `Up`/`Down`, `PgUp`/
+  `PgDn`, wheel scrolls a card first then passes residual delta to the list,
+  wheel over a card gutter scrolls the list, outer/card scrollbar thumbs
+  highlight on hover/drag, `Esc`/close restore focus to the previous app.
+- Selecting an entry moves it to the top after the paste has been dispatched
+  so history disk I/O never delays the paste.
+- Per-item delete uses the Material Symbols outlined trash icon (26px) and
+  the header close button uses the Material Symbols close icon (24px);
+  previews are larger 17px Noto Sans text with meta 14px / position 13px and
+  no bullet separators.
+- README/CHANGELOG updated for the Skia widget; menu entry uses `--toggle`,
+  autostart entry uses the hidden no-arg form.
+
+### Fixed
+
+- First `Super+Shift+V` press when the widget was not already running now
+  opens the widget instead of silently starting a hidden daemon.
+- Mouse clicks no longer depend on the window manager having focused the
+  bindingless panel first; focus is restored deterministically after hiding.
+- Meta line positions, header vertical alignment, line height and clear-button
+  placement match the LVGL widget to within 1px.
 
 ## [0.1.0] - 2026-12-13
 

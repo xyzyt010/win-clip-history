@@ -5,11 +5,19 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A Windows **Win+V**-style clipboard history widget for Linux, written in
-**Rust + Slint**. Press `Super+V` anywhere, see your last **50** copied texts
-in a minimal floating widget, and pick one with the mouse or keyboard —
-selecting an entry **both** makes it your latest clipboard text **and** types
-it directly into the app you were using, at the lowest level available
-(`ydotool`/kernel-uinput or `xdotool` on X11, `wtype` on Wayland).
+**Rust + Slint** and rendered with **Skia** for the highest-quality
+anti-aliased 2D and text output. Press `Super+V` (or `Super+Shift+V` if you
+bind it) anywhere, see your last **50** copied texts in a minimal floating
+widget, and pick one with a single left click or with `↑`/`↓` + `Enter`.
+Selecting an entry **both** makes it your latest clipboard text **and** pastes
+it instantly into the app you were using — on X11 via a direct in-process
+XTEST paste chord (sub-millisecond, no helper process or typed characters),
+with `ydotool`/`wtype` fallbacks on Wayland.
+
+The widget geometry, palette, fonts, per-card scrollbars, outer scrollbar and
+behaviour match the LVGL edition of the widget on this machine: 456x584
+rounded panel, `#0A0B0D` background, `#131416` cards, 17px white previews,
+26px Material trash icon, header drag to move, no footer.
 
 ![win-clip-history widget](docs/screenshot.png)
 
@@ -18,26 +26,34 @@ it directly into the app you were using, at the lowest level available
 - **Last 50 copies, de-duplicated** — re-copying an old entry moves it to the
   top instead of creating a duplicate. History persists on disk and survives
   restarts (`~/.local/share/win-clip-history/history.json`).
-- **Minimal floating widget** — borderless, always-on-top, dark-grey
-  (`#111214`) panel with large, bright, easy-to-read text. No app-window
-  chrome.
+- **Minimal floating widget** — borderless, always-on-top, layered dark greys
+  with large, bright, easy-to-read text (17px previews) and crisp Skia
+  rendering. Drag the header to move it freely; no app-window chrome.
 - **Every entry is fully readable** — scroll inside any card with the mouse
-  wheel to read its entire text, however long. The list has a proper
-  draggable scrollbar, and each card shows its own scroll-position thumb.
-- **Instant paste on select** — choosing an entry copies it, then sends a
-  single paste chord (`Ctrl+V`, `Ctrl+Shift+V` in terminals, `Shift+Insert`
-  in xterm; chosen from the focused window captured before the panel
-  showed) via `ydotool`/`wtype`/`xdotool`, falling back to character typing
-  only if the chord fails. Prefer copy-only? Run the daemon with
+  wheel (leftover scroll carries on to the list), or drag that card's own
+  scrollbar thumb in the side gutter so the bar never covers text. The list
+  has a matching draggable outer scrollbar.
+- **Instant paste on select** — a single left click or `Enter` copies the
+  entry and immediately pastes it with one chord (`Ctrl+V`,
+  `Ctrl+Shift+V` in terminals, `Shift+Insert` in xterm; chosen from the
+  focused window captured before the panel opened). On X11 this is a direct
+  in-process XTEST key chord (typically ~1ms from click to send), plus focus
+  restoration to the previous window. Prefer copy-only? Run the daemon with
   `WIN_CLIP_NO_INJECT=1`; force behaviour with `WIN_CLIP_PASTE_METHOD=chord|type`
   or a backend with `WIN_CLIP_INJECT_TOOL=wtype|ydotool|xdotool`.
-- **Clear all** (with a two-step confirm) and **per-item delete (×)**, plus a
-  close button.
+- **First press always works** — a fresh `--toggle` / `--show` invocation
+  shows the widget immediately (it never starts hidden waiting for a second
+  press), and the daemon binds its control socket before creating the UI.
+  The widget also explicitly takes keyboard focus on X11, so arrows, `Enter`
+  and type-to-filter work right away.
+- **Clear all** (two-step confirm button) and **per-item delete** (Material
+  trash icon), plus a Material close icon.
 - **Keyboard-first** — `↑`/`↓` move, `Enter` pastes the selection, `Esc`
-  closes, `PgUp`/`PgDn` jump by five. Start typing to filter the list.
-- **Native text rendering** — uses your distro's system font via fontconfig
-  (`sans-serif`): Inter/Noto on Ubuntu & Mint, Cantarell on Fedora, Noto on
-  Arch/openSUSE, and so on.
+  closes (returning focus), `PgUp`/`PgDn` jump by five. Start typing to
+  filter the list.
+- **Native text rendering** — Noto Sans via fontconfig/Skia with system font
+  fallback; dynamic-size icons are vector SVGs rasterized at exact display
+  size.
 - **X11 & Wayland** — clipboard via `arboard`/`xclip`/`xsel` on X11 and
   `wl-clipboard` (`wl-paste`/`wl-copy`) on Wayland (Hyprland, sway, …).
 - **All major distros, both architectures** — Debian/Ubuntu/Mint, Fedora,
@@ -59,13 +75,16 @@ cd win-clip-history-vX.Y.Z-linux-$(uname -m)
 install -m 0755 win-clip-history ~/.local/bin/
 install -m 0644 win-clip-history.desktop ~/.local/share/applications/
 mkdir -p ~/.config/autostart
-install -m 0644 win-clip-history.desktop ~/.config/autostart/
+# Autostart runs the daemon hidden (no args); the menu entry uses --toggle.
+sed 's|^Exec=.*|Exec=win-clip-history|' win-clip-history.desktop \
+  > ~/.config/autostart/win-clip-history.desktop
 win-clip-history &
 ```
 
-Then bind `Super+V` to `win-clip-history --toggle` in your desktop's keyboard
-shortcut settings (or use `install.sh` from source, which does it for you on
-Xfce and GNOME — see below).
+Then bind `Super+V` (and optionally `Super+Shift+V`) to
+`win-clip-history --toggle` in your desktop's keyboard shortcut settings (or
+use `install.sh` from source, which does it for you on Xfce and GNOME — see
+below).
 
 ### From source (recommended — sets up the shortcut for you)
 
@@ -104,26 +123,30 @@ Runtime: one clipboard tool is enough — `xclip` or `xsel` (X11) and/or
 
 | Action | How |
 |---|---|
-| Open/close the widget | `Super+V` (bound automatically on Xfce/GNOME; on other desktops bind `win-clip-history --toggle` manually) |
-| Choose an entry | Click it, or `↑`/`↓` + `Enter` — the text is copied **and** typed into your app |
-| Read a long entry fully | Mouse-wheel while hovering its card |
-| Delete one entry | Click the `×` on its card |
+| Open/close the widget | `Super+V` (bound automatically on Xfce/GNOME; on other desktops bind `win-clip-history --toggle` manually — you can bind `Super+Shift+V` to the same command) |
+| Choose an entry | Single left click it, or `↑`/`↓` + `Enter` — the text is copied **and** pasted into your app immediately |
+| Read a long entry fully | Mouse-wheel over its card, or drag its side-gutter scrollbar thumb |
+| Move the widget | Drag the header (title/count area) |
+| Delete one entry | Click the Material trash icon on its card |
 | Delete everything | **Clear all** → **Confirm clear?** (your current clipboard is kept) |
 | Filter | Just start typing while open; `Backspace` edits, `Esc` closes |
-| Paste the chosen entry | `Ctrl+V` anywhere |
+| Close | `Esc` or the header close icon (focus returns to your app) |
 
 Command line:
 
 ```bash
-win-clip-history           # run the watcher daemon (panel hidden)
-win-clip-history --show    # show the panel
-win-clip-history --toggle  # toggle the panel
+win-clip-history           # start the watcher daemon hidden in the background
+                           # (or toggle if an instance is already running)
+win-clip-history --show    # show the panel (starts & shows if not running)
+win-clip-history --toggle  # toggle; if not running, starts & shows on the FIRST press
 win-clip-history --hide    # hide the panel
 win-clip-history --no-hotkey --no-watcher --version --help
 ```
 
-It autostarts at login via `~/.config/autostart/` (remove that file, or use
-`NO_AUTOSTART=1 ./install.sh`, to opt out).
+It autostarts at login via `~/.config/autostart/` using the hidden daemon
+form (remove that file, or use `NO_AUTOSTART=1 ./install.sh`, to opt out).
+The application-menu entry uses `win-clip-history --toggle`, so it also works
+before the daemon has started. `install.sh` updates both entries accordingly.
 
 ## Wayland notes
 
@@ -159,25 +182,31 @@ Don't copy secrets you wouldn't leave in a text file.
 
 - **Panel doesn't open with Super+V** — check the daemon is running
   (`pgrep -af win-clip-history`) and that the shortcut is bound to
-  `win-clip-history --toggle`. On Xfce, a `BadAccess` grab warning in
+  `win-clip-history --toggle`. A fresh `--toggle` starts the daemon and shows
+  the widget immediately. On Xfce, a `BadAccess` grab warning in
   `~/.local/share/win-clip-history/daemon.log` is expected and harmless:
   `xfsettingsd` owns Super grabs, so the xfconf binding is what opens it.
 - **New copies don't appear** — make sure a clipboard tool is installed
   (`xclip -version`, `wl-paste --version`) and the daemon log shows no errors.
 - **Old binary still running** — `install.sh` stops the old daemon before
   replacing the binary; if in doubt, restart it with `win-clip-history &`.
+- **Binary size** — the release build strips symbols and uses
+  `opt-level = "z"` + fat LTO. It is ~14 MB because Slint's Skia renderer
+  statically links Skia itself; a sub-5 MB binary is not possible with full
+  Skia. For comparison the previous femtovg build was ~23 MB.
 
 ## Development
 
 ```bash
-cargo test                 # history logic tests (dedup, 50-cap, clear, delete…)
+cargo test                 # history + clipboard classification tests
 cargo build --release      # binary: target/release/win-clip-history
 ./install.sh --no-build    # install an existing release build
 ```
 
 Project layout: `src/main.rs` (daemon, single-instance socket, hotkey wiring),
-`src/history.rs` (store), `src/clipboard.rs` (X11/Wayland backends),
-`src/hotkey.rs` (X11 Super+V grab), `src/ui/app.slint` (the widget).
+`src/history.rs` (store), `src/clipboard.rs` (X11/Wayland clipboard, direct
+XTEST paste + focus snapshot/restore, Wayland helper fallbacks),
+`src/hotkey.rs` (X11 Super+V grab), `src/ui/app.slint` (the Skia widget).
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
