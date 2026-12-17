@@ -255,8 +255,15 @@ export component MainWindow inherits Window {
     in-out property <bool> clear-armed: false;
     in-out property <bool> sb-dragging: false;
     in-out property <int> reset-token: 0;
+    // X11: drag the window ourselves (set_position) instead of relying on
+    // the WM's _NET_WM_MOVERESIZE handshake, which some WMs ignore. Wayland
+    // keeps the native WindowMoveArea path since clients can't reposition
+    // themselves there.
+    in property <bool> manual-move: false;
 
     callback item-clicked(int);
+    callback drag-started();
+    callback drag-moved();
     callback item-deleted(int);
     callback clear-requested();
     callback activate-selected();
@@ -373,6 +380,36 @@ export component MainWindow inherits Window {
                 }
             }
 
+            // Drag the window from the header (title + count + empty space).
+            // Declared before the right-hand buttons so those stay clickable;
+            // the header TouchArea handles the drag itself on X11, while
+            // Wayland uses the compositor's native move.
+            if root.manual-move : TouchArea {
+                x: 0;
+                y: 0;
+                width: 422px;
+                height: 36px;
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        root.drag-started();
+                    }
+                }
+                // `moved` fires only while the pointer is pressed. Rust
+                // reads the absolute X11 pointer position and shifts the
+                // window by the same delta as the pointer.
+                moved => {
+                    root.drag-moved();
+                }
+            }
+
+            if !root.manual-move : WindowMoveArea {
+                x: 0;
+                y: 0;
+                width: 422px;
+                height: 36px;
+            }
+
             // Right cluster: 196px wide, clear button right-aligned to
             // 134px (86px normal / 134px armed), close button at x=162.
             Rectangle {
@@ -449,15 +486,6 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-            }
-
-            // Drag the window from the left header region (title + count
-            // + empty space); buttons on the right stay clickable.
-            WindowMoveArea {
-                x: 0;
-                y: 0;
-                width: 226px;
-                height: 36px;
             }
         }
 

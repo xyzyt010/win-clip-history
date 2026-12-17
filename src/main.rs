@@ -21,6 +21,9 @@ type SigCache = Arc<Mutex<Option<u64>>>;
 // Last on-screen position of the widget, restored on the next show (some
 // X11 window managers reset an unmapped/remapped window to 0,0).
 static LAST_POS: Mutex<Option<slint::PhysicalPosition>> = Mutex::new(None);
+// Pointer + window position captured when a header drag starts, so each
+// move can place the window at start + (pointer - press).
+static MOVE_DRAG: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
 fn save_position(ui: &MainWindow) {
     if ui.window().is_visible() {
@@ -426,6 +429,46 @@ fn main() {
 
     // Weak handle for callbacks / threads.
     let ui_weak = ui.as_weak();
+
+    // X11: move the window ourselves (see manual-move in app.slint); the
+    // WM's _NET_WM_MOVERESIZE move is ignored by some window managers.
+    // The window is anchored to the absolute pointer position captured at
+    // press time, so it follows the pointer exactly 1:1.
+    ui.set_manual_move(
+        std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none(),
+    );
+    {
+        let weak = ui_weak.clone();
+        ui.on_drag_started(move || {
+            if let Some(ui) = weak.upgrade() {
+                if let Some((px, py)) = clipboard::pointer_position() {
+                    let pos = ui.window().position();
+                    if let Ok(mut g) = MOVE_DRAG.lock() {
+                        *g = Some((px, py, pos.x, pos.y));
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = ui_weak.clone();
+        ui.on_drag_moved(move || {
+            if let Some(ui) = weak.upgrade() {
+                let start = MOVE_DRAG.lock().ok().and_then(|g| *g);
+                if let Some((px0, py0, wx0, wy0)) = start {
+                    if let Some((px, py)) = clipboard::pointer_position() {
+                        let next = slint::PhysicalPosition::new(wx0 + px - px0, wy0 + py - py0);
+                        ui.window().set_position(next);
+                        // Keep the remembered position in sync while
+                        // dragging so a later show reopens at the same spot.
+                        if let Ok(mut g) = LAST_POS.lock() {
+                            *g = Some(next);
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     // Mouse click on a card (left click: select + copy + paste instantly).
     {

@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are read directly with x11rb (no xdotool/xprop per show); the widget
   explicitly takes keyboard focus after showing (retrying until mapped) so
   clicks and keyboard navigation work on the first press.
+- **Self-driven header drag on X11**: the widget moves its own window
+  following the absolute pointer position instead of relying on the window
+  manager's `_NET_WM_MOVERESIZE` handshake (which some window managers
+  ignore, leaving the widget unmovable). Wayland keeps the compositor's
+  native move. The drag area no longer overlaps the header buttons.
 - **Window dragging**: `WindowMoveArea` over the header moves the borderless
   widget under X11/Wayland window managers.
 - `--toggle` / `--show` on a fresh start now show the widget immediately on

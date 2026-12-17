@@ -286,6 +286,13 @@ impl X11Helper {
         Some((focus, class))
     }
 
+    /// Absolute pointer position on the root window (for dragging the
+    /// panel: the window position follows the pointer 1:1).
+    fn pointer_position(&self) -> Option<(i32, i32)> {
+        let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        Some((reply.root_x as i32, reply.root_y as i32))
+    }
+
     fn fake_key(&self, press: bool, keycode: u8) -> Result<(), ()> {
         let ty = if press {
             KEY_PRESS_EVENT
@@ -360,6 +367,12 @@ fn with_x11<R>(f: impl FnOnce(&mut X11Helper) -> R) -> Option<R> {
         *guard = X11Helper::connect();
     }
     guard.as_mut().map(f)
+}
+
+/// Absolute pointer position on the X11 root window. Used while the user
+/// drags the panel by its header so the window follows the pointer exactly.
+pub fn pointer_position() -> Option<(i32, i32)> {
+    with_x11(|h| h.pointer_position()).flatten()
 }
 
 /// Remember the currently focused window's id + WM_CLASS. Called from
