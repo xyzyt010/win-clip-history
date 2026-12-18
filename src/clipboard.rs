@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as XprotoExt, InputFocus, MapState, Window as XWindow, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT,
+    AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux,
+    ConnectionExt as XprotoExt, EventMask, InputFocus, MapState, StackMode, Window as XWindow,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 use x11rb::rust_connection::RustConnection;
@@ -410,6 +411,83 @@ fn focused_paste_chord() -> PasteChord {
 /// Up/Down/Enter/typing dead until the user clicks the widget. Direct
 /// XSetInputFocus makes the widget usable on the very first hotkey press.
 /// Returns false if the window is not mapped yet (caller retries shortly).
+/// Whether our X11 window is actually mapped/viewable on the server.
+/// Slint's own `is_visible()` can get out of sync (e.g. a show swallowed
+/// while the screen was locked), which would turn every later toggle into
+/// a no-op hide.
+/// Keep the panel above normal windows on X11. Slint's `always-on-top`
+/// is not applied by every backend, so we send the EWMH
+/// `_NET_WM_STATE_ABOVE` client message (persistent) and raise the window
+/// (immediate) ourselves.
+pub fn raise_above(window: &slint::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if on_wayland() {
+        return;
+    }
+    let handle = window.window_handle();
+    let Ok(handle) = handle.window_handle() else {
+        return;
+    };
+    let xid = match handle.as_raw() {
+        RawWindowHandle::Xlib(x) => x.window as u32,
+        RawWindowHandle::Xcb(x) => x.window.get(),
+        _ => return,
+    };
+    with_x11(|h| {
+        let atom = |name: &[u8]| {
+            h.conn
+                .intern_atom(false, name)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.atom)
+        };
+        let (Some(net_wm_state), Some(above)) =
+            (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_ABOVE"))
+        else {
+            return;
+        };
+        // action 1 = add, source 1 = application.
+        let ev = ClientMessageEvent::new(
+            32,
+            xid,
+            net_wm_state,
+            ClientMessageData::from([1u32, above, 0, 1, 0]),
+        );
+        let _ = h.conn.send_event(
+            false,
+            h.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            ev,
+        );
+        let _ = h
+            .conn
+            .configure_window(xid, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        let _ = h.conn.flush();
+    });
+}
+
+pub fn window_mapped(window: &slint::Window) -> Option<bool> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if on_wayland() {
+        return None;
+    }
+    let handle = window.window_handle();
+    let handle = handle.window_handle().ok()?;
+    let xid = match handle.as_raw() {
+        RawWindowHandle::Xlib(x) => x.window as u32,
+        RawWindowHandle::Xcb(x) => x.window.get(),
+        _ => return None,
+    };
+    with_x11(|h| {
+        h.conn
+            .get_window_attributes(xid)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|a| a.map_state == MapState::VIEWABLE)
+    })
+    .flatten()
+}
+
 pub fn focus_panel(window: &slint::Window) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if on_wayland() {

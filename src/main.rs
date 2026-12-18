@@ -125,7 +125,16 @@ fn show_ui(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
         refresh_ui(ui, store, sig_cache);
     }
     ui.set_reset_token(ui.get_reset_token().wrapping_add(1));
+    // If Slint still believes the window is visible while the server has it
+    // unmapped (a show swallowed by the WM or a lock screen), show() would
+    // be a no-op: hide once to resync, then really map it.
+    if ui.window().is_visible() && clipboard::window_mapped(&ui.window()) == Some(false) {
+        ui.hide().ok();
+    }
     ui.show().ok();
+    // Re-mapped windows can be buried under the browser/editor that had
+    // focus: keep the popup above normal windows.
+    clipboard::raise_above(&ui.window());
     // Re-map at the position the user last dragged the widget to.
     restore_position(ui);
     ui.invoke_request_focus();
@@ -164,7 +173,13 @@ fn hide_ui(ui: &MainWindow) {
 }
 
 fn toggle_ui(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
-    if ui.window().is_visible() {
+    // Trust the server's real map state over Slint's cached visibility: a
+    // show swallowed by the WM or a lock screen can leave is_visible()
+    // true while the window is unmapped, which made every toggle a no-op
+    // hide (hotkey appeared to do nothing).
+    let visible =
+        clipboard::window_mapped(&ui.window()).unwrap_or_else(|| ui.window().is_visible());
+    if visible {
         hide_ui(ui);
     } else {
         show_ui(ui, store, sig_cache);

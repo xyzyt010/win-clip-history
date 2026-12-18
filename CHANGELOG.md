@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Hotkey toggle no longer gets stuck**: the toggle now checks the real X11
+  map state instead of Slint's cached visibility, and re-syncs before
+  showing, so a show swallowed by the WM/lock screen can't turn every later
+  Super+V press into a no-op hide.
+- **Widget stays on top**: `_NET_WM_STATE_ABOVE` is set on X11 (Slint's
+  `always-on-top` was not applied by the backend), so the popup is actually
+  visible instead of opening buried under the browser/editor.
+
 ### Added
 
 - **Rust + Slint widget rebuilt with the Skia renderer** to match the LVGL
