@@ -539,7 +539,27 @@ fn main() {
             }
         });
     }
-    // Type-to-filter: printable characters.
+    // Esc: clear a non-empty filter first (a stray typed character would
+    // otherwise leave the list looking empty); hide when there is none.
+    {
+        let weak = ui_weak.clone();
+        let store_c = store.clone();
+        let sig_c = sig_cache.clone();
+        ui.on_key_escape(move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_filter_text().is_empty() {
+                    hide_ui(&ui);
+                } else {
+                    ui.set_filter_text("".into());
+                    ui.set_clear_armed(false);
+                    ui.set_selected_index(0);
+                    refresh_ui(&ui, &store_c, &sig_c);
+                    ui.invoke_scroll_to_selected();
+                }
+            }
+        });
+    }
+
     {
         let weak = ui_weak.clone();
         let store_c = store.clone();

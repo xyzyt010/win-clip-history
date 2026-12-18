@@ -270,6 +270,7 @@ export component MainWindow inherits Window {
     callback close-requested();
     callback key-char(string);
     callback key-backspace();
+    callback key-escape();
 
     property <int> raw-first-slot: floor(-list-flick.content-y / 144px);
     property <int> first-slot: root.raw-first-slot < 0 ? 0 : (root.raw-first-slot > root.visible-count - 6 ? max(0, root.visible-count - 6) : root.raw-first-slot);
@@ -652,7 +653,7 @@ export component MainWindow inherits Window {
                 }
                 return accept;
             } else if (event.text == Key.Escape) {
-                root.close-requested();
+                root.key-escape();
                 return accept;
             } else if (event.text == Key.Backspace) {
                 root.key-backspace();

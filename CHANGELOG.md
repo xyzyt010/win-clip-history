@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Esc clears a non-empty filter first** and only hides on the second
+  press, so a stray typed character can no longer leave the list looking
+  empty while the widget stays open.
 - **Hotkey toggle no longer gets stuck**: the toggle now checks the real X11
   map state instead of Slint's cached visibility, and re-syncs before
   showing, so a show swallowed by the WM/lock screen can't turn every later
