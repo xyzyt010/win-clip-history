@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Hotkey key-repeat no longer pollutes the filter**: when Super+Shift+V
+  was pressed for real (keys still held while the panel maps), X11
+  key-repeat leaked key events whose Slint text is a control character
+  (U+0010) into the widget; the filter became invisible characters and the
+  list showed `No matches`. Control characters are now rejected as filter
+  input (regression test added).
 - **Esc clears a non-empty filter first** and only hides on the second
   press, so a stray typed character can no longer leave the list looking
   empty while the widget stays open.

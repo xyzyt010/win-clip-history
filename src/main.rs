@@ -52,6 +52,15 @@ fn restore_position(ui: &MainWindow) {
 // UI helpers (all run on the Slint main/UI thread unless noted)
 // ---------------------------------------------------------------------------
 
+/// Whether typed text is valid input for the history filter. Control
+/// characters are never real filter input: when the Super+Shift+V hotkey
+/// is released after the panel maps, X11 key-repeat can leak events whose
+/// text is a control character (observed: U+0010). Appending those to the
+/// filter turned the list into a bogus "No matches".
+fn filterable_text(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| c.is_control())
+}
+
 fn history_signature(store: &HistoryStore, filter: &str) -> u64 {
     let mut h = DefaultHasher::new();
     filter.hash(&mut h);
@@ -565,6 +574,15 @@ fn main() {
         let store_c = store.clone();
         let sig_c = sig_cache.clone();
         ui.on_key_char(move |ch| {
+            if std::env::var_os("WIN_CLIP_DEBUG_KEYS").is_some() {
+                eprintln!(
+                    "win-clip-history: key-char {ch:?} bytes={:?}",
+                    ch.as_bytes()
+                );
+            }
+            if !filterable_text(&ch) {
+                return;
+            }
             if let Some(ui) = weak.upgrade() {
                 let mut f = ui.get_filter_text().to_string();
                 f.push_str(&ch);
@@ -689,4 +707,21 @@ fn main() {
     // hidden, which would kill the watcher/hotkey/clipboard ownership.
     // run_event_loop_until_quit() keeps running with no visible window.
     slint::run_event_loop_until_quit().expect("slint event loop failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filterable_text;
+
+    #[test]
+    fn control_chars_are_not_filter_input() {
+        assert!(!filterable_text(""));
+        assert!(!filterable_text("\u{10}"));
+        assert!(!filterable_text("\n"));
+        assert!(!filterable_text("\u{7f}"));
+        assert!(!filterable_text("a\u{10}b"));
+        assert!(filterable_text("v"));
+        assert!(filterable_text("foo bar"));
+        assert!(filterable_text("ü✓"));
+    }
 }
