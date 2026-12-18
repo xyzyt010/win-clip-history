@@ -5,7 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- **Settings sheet (three-dot menu)** next to the header close button:
+  opens an in-widget settings page with the app logo and version, a
+  **Launch on startup** toggle (writes/removes `~/.config/autostart/win-clip-history.desktop`,
+  respecting any system-wide `.deb` autostart entry), a **Paste on select**
+  toggle (persisted in `settings.json`; off = copy to clipboard only), and
+  a **Quit Clipboard History** button.
+- **New app logo / icon**: a minimal clipboard + clock fusion in the grey
+  palette, used as the window icon (`_NET_WM_ICON`), desktop-menu icon,
+  and settings header.
+- **Release packaging**: native Debian/Ubuntu/Mint `.deb`
+  (`packaging/build-deb.sh`, includes `/etc/xdg/autostart` and desktop/icon
+  files) and portable `.AppImage` (`packaging/build-appimage.sh`), built by
+  `packaging/build-release.sh` and the updated GitHub release workflow.
 
 ### Fixed
 

@@ -1,11 +1,11 @@
 [package]
 name = "win-clip-history"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Windows Win+V-style clipboard history widget for Linux (X11 & Wayland), written in Rust + Slint"
 license = "MIT"
 authors = ["simplex-ss contributors"]
-repository = "https://github.com/simplex-ss/win-clip-history"
+repository = "https://github.com/xyzyt010/win-clip-history"
 readme = "README.md"
 keywords = ["clipboard", "history", "linux", "x11", "wayland"]
 categories = ["gui"]

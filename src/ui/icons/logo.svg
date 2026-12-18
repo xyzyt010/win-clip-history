@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Clipboard History logo: minimal clipboard fused with a clock -->
+  <rect x="13" y="13" width="28" height="38" rx="5" fill="none" stroke="#C9CDD2" stroke-width="3.2"/>
+  <rect x="21" y="7" width="12" height="9" rx="3" fill="#C9CDD2"/>
+  <path d="M20 23 H33 M20 30 H29" fill="none" stroke="#AEB4BC" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="43" cy="43" r="13.5" fill="#0A0B0D" stroke="#C9CDD2" stroke-width="3.2"/>
+  <path d="M43 35.5 V43 L49 47" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

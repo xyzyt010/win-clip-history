@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Clipboard History (Win+V)
+GenericName=Clipboard History
+Comment=Windows Win+V-style clipboard history widget for Linux (X11 & Wayland)
+Exec=/usr/bin/win-clip-history
+Icon=win-clip-history
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;history;paste;win+v;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

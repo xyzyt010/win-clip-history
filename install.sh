@@ -137,6 +137,17 @@ echo "==> installing desktop entry"
 install -m 0644 win-clip-history.desktop \
   "$HOME/.local/share/applications/win-clip-history.desktop"
 
+echo "==> installing app icon"
+install -d "$HOME/.local/share/icons/hicolor/scalable/apps"
+install -m 0644 packaging/win-clip-history.svg \
+  "$HOME/.local/share/icons/hicolor/scalable/apps/win-clip-history.svg"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true
+fi
+
 if [[ "${NO_AUTOSTART:-}" != "1" ]]; then
   mkdir -p "$HOME/.config/autostart"
   echo "==> installing autostart entry (~/.config/autostart)"

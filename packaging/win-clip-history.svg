@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Clipboard History app icon: clipboard + clock fusion, streamline grey -->
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="#0F1012" stroke="#26282C" stroke-width="4"/>
+  <rect x="60" y="58" width="106" height="140" rx="18" fill="none" stroke="#C9CDD2" stroke-width="12"/>
+  <rect x="92" y="36" width="42" height="34" rx="11" fill="#C9CDD2"/>
+  <path d="M84 98 H142 M84 126 H122" fill="none" stroke="#AEB4BC" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="172" cy="172" r="50" fill="#0F1012" stroke="#C9CDD2" stroke-width="12"/>
+  <path d="M172 144 V172 L194 186" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

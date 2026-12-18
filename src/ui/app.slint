@@ -241,6 +241,7 @@ component ClipCard inherits Rectangle {
 export component MainWindow inherits Window {
     forward-focus: scope;
     title: "Clipboard History";
+    icon: @image-url("icons/logo.svg");
     width: 456px;
     height: 584px;
     background: #0A0B0D;
@@ -255,6 +256,11 @@ export component MainWindow inherits Window {
     in-out property <bool> clear-armed: false;
     in-out property <bool> sb-dragging: false;
     in-out property <int> reset-token: 0;
+    // Settings sheet state (three-dot menu).
+    in-out property <bool> settings-open: false;
+    in-out property <bool> autostart-enabled: true;
+    in-out property <bool> auto-paste: true;
+    in property <string> version-label: "0.2.0";
     // X11: drag the window ourselves (set_position) instead of relying on
     // the WM's _NET_WM_MOVERESIZE handshake, which some WMs ignore. Wayland
     // keeps the native WindowMoveArea path since clients can't reposition
@@ -271,6 +277,10 @@ export component MainWindow inherits Window {
     callback key-char(string);
     callback key-backspace();
     callback key-escape();
+    callback settings-opened();
+    callback autostart-toggled(bool);
+    callback auto-paste-toggled(bool);
+    callback quit-requested();
 
     property <int> raw-first-slot: floor(-list-flick.content-y / 144px);
     property <int> first-slot: root.raw-first-slot < 0 ? 0 : (root.raw-first-slot > root.visible-count - 6 ? max(0, root.visible-count - 6) : root.raw-first-slot);
@@ -412,7 +422,8 @@ export component MainWindow inherits Window {
             }
 
             // Right cluster: 196px wide, clear button right-aligned to
-            // 134px (86px normal / 134px armed), close button at x=162.
+            // 129px (86px normal / 134px armed), three-dot settings button
+            // at x=130, close button at x=162.
             Rectangle {
                 x: 226px;
                 y: 0;
@@ -421,10 +432,10 @@ export component MainWindow inherits Window {
                 background: transparent;
 
                 clear-btn := Rectangle {
-                    // Right edge fixed at x=161 (just left of the close
-                    // button at x=162); grows leftwards from 86px to 134px
+                    // Right edge fixed at x=129 (just left of the three-dot
+                    // button at x=130); grows leftwards from 86px to 134px
                     // when armed for "Confirm clear?".
-                    x: root.clear-armed ? 27px : 75px;
+                    x: root.clear-armed ? -5px : 43px;
                     y: 1px;
                     width: root.clear-armed ? 134px : 86px;
                     height: 34px;
@@ -459,6 +470,33 @@ export component MainWindow inherits Window {
                                     root.clear-armed = true;
                                 }
                             }
+                        }
+                    }
+                }
+
+                dots-btn := Rectangle {
+                    x: 130px;
+                    y: 1px;
+                    width: 32px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: dots-touch.has-hover ? #1A1C1F : transparent;
+
+                    Image {
+                        x: 4px;
+                        y: 5px;
+                        width: 24px;
+                        height: 24px;
+                        source: @image-url("icons/more.svg");
+                        colorize: dots-touch.has-hover ? #FFFFFF : #AEB4BC;
+                    }
+
+                    dots-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.clear-armed = false;
+                            root.settings-open = true;
+                            root.settings-opened();
                         }
                     }
                 }
@@ -633,14 +671,330 @@ export component MainWindow inherits Window {
                 }
             }
         }
+
+        // ---------- Settings sheet (three-dot menu) ----------
+        if root.settings-open : Rectangle {
+            x: 0;
+            y: 0;
+            width: 422px;
+            height: 550px;
+            background: #0A0B0D;
+
+            // Header: logo + title + close (back) button.
+            Image {
+                x: 0;
+                y: 6px;
+                width: 24px;
+                height: 24px;
+                source: @image-url("icons/logo.svg");
+            }
+
+            Text {
+                x: 32px;
+                y: 0;
+                height: 36px;
+                vertical-alignment: center;
+                text: "Settings";
+                color: #C9CDD2;
+                font-family: "Noto Sans";
+                font-size: 18px;
+                font-weight: 700;
+            }
+
+            if root.manual-move : TouchArea {
+                x: 0;
+                y: 0;
+                width: 388px;
+                height: 36px;
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        root.drag-started();
+                    }
+                }
+                moved => {
+                    root.drag-moved();
+                }
+            }
+
+            if !root.manual-move : WindowMoveArea {
+                x: 0;
+                y: 0;
+                width: 388px;
+                height: 36px;
+            }
+
+            settings-close := Rectangle {
+                x: 388px;
+                y: 1px;
+                width: 34px;
+                height: 34px;
+                border-radius: 10px;
+                background: settings-close-touch.has-hover ? #1A1C1F : transparent;
+
+                Image {
+                    x: 5px;
+                    y: 5px;
+                    width: 24px;
+                    height: 24px;
+                    source: @image-url("icons/close.svg");
+                    colorize: settings-close-touch.has-hover ? #FFFFFF : #AEB4BC;
+                }
+
+                settings-close-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.settings-open = false;
+                    }
+                }
+            }
+
+            // Hero card: logo + name + version.
+            Rectangle {
+                x: 0;
+                y: 56px;
+                width: 422px;
+                height: 120px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #26282C;
+                background: #131416;
+
+                Image {
+                    x: 22px;
+                    y: 30px;
+                    width: 60px;
+                    height: 60px;
+                    source: @image-url("icons/logo.svg");
+                }
+
+                Text {
+                    x: 102px;
+                    y: 30px;
+                    width: 300px;
+                    height: 28px;
+                    vertical-alignment: center;
+                    text: "Clipboard History";
+                    color: #FFFFFF;
+                    font-family: "Noto Sans";
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                Text {
+                    x: 102px;
+                    y: 58px;
+                    width: 300px;
+                    height: 20px;
+                    vertical-alignment: center;
+                    text: "Win+V clipboard widget";
+                    color: #AEB4BC;
+                    font-family: "Noto Sans";
+                    font-size: 14px;
+                    font-weight: 400;
+                }
+
+                Text {
+                    x: 102px;
+                    y: 80px;
+                    width: 300px;
+                    height: 18px;
+                    vertical-alignment: center;
+                    text: "Version " + root.version-label;
+                    color: #8A9199;
+                    font-family: "Noto Sans";
+                    font-size: 13px;
+                    font-weight: 400;
+                }
+            }
+
+            // Row: Launch on startup.
+            Rectangle {
+                x: 0;
+                y: 192px;
+                width: 422px;
+                height: 72px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #26282C;
+                background: startup-touch.has-hover ? #1A1C1F : #131416;
+
+                Text {
+                    x: 18px;
+                    y: 14px;
+                    width: 310px;
+                    height: 22px;
+                    vertical-alignment: center;
+                    text: "Launch on startup";
+                    color: #FFFFFF;
+                    font-family: "Noto Sans";
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    x: 18px;
+                    y: 38px;
+                    width: 330px;
+                    height: 20px;
+                    vertical-alignment: center;
+                    text: "Start hidden in the background when you log in";
+                    color: #8A9199;
+                    font-family: "Noto Sans";
+                    font-size: 13px;
+                    font-weight: 400;
+                }
+
+                Rectangle {
+                    x: 356px;
+                    y: 23px;
+                    width: 48px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: root.autostart-enabled ? #C9CDD2 : #26282C;
+
+                    Rectangle {
+                        x: root.autostart-enabled ? 25px : 3px;
+                        y: 3px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: root.autostart-enabled ? #0A0B0D : #AEB4BC;
+                    }
+                }
+
+                startup-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.autostart-toggled(!root.autostart-enabled);
+                    }
+                }
+            }
+
+            // Row: Paste on select.
+            Rectangle {
+                x: 0;
+                y: 276px;
+                width: 422px;
+                height: 72px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #26282C;
+                background: paste-touch.has-hover ? #1A1C1F : #131416;
+
+                Text {
+                    x: 18px;
+                    y: 14px;
+                    width: 310px;
+                    height: 22px;
+                    vertical-alignment: center;
+                    text: "Paste on select";
+                    color: #FFFFFF;
+                    font-family: "Noto Sans";
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    x: 18px;
+                    y: 38px;
+                    width: 330px;
+                    height: 20px;
+                    vertical-alignment: center;
+                    text: "Paste the entry immediately after choosing it";
+                    color: #8A9199;
+                    font-family: "Noto Sans";
+                    font-size: 13px;
+                    font-weight: 400;
+                }
+
+                Rectangle {
+                    x: 356px;
+                    y: 23px;
+                    width: 48px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: root.auto-paste ? #C9CDD2 : #26282C;
+
+                    Rectangle {
+                        x: root.auto-paste ? 25px : 3px;
+                        y: 3px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: root.auto-paste ? #0A0B0D : #AEB4BC;
+                    }
+                }
+
+                paste-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.auto-paste-toggled(!root.auto-paste);
+                    }
+                }
+            }
+
+            // Quit button.
+            Rectangle {
+                x: 0;
+                y: 482px;
+                width: 422px;
+                height: 44px;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: quit-touch.has-hover ? #C9CDD2 : #26282C;
+                background: quit-touch.has-hover ? #1E2024 : #131416;
+
+                Text {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: "Quit Clipboard History";
+                    color: quit-touch.has-hover ? #FFFFFF : #C9CDD2;
+                    font-family: "Noto Sans";
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+
+                quit-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.quit-requested();
+                    }
+                }
+            }
+
+            Text {
+                x: 0;
+                y: 532px;
+                width: 422px;
+                height: 16px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "History is stored locally on this device";
+                color: #8A9199;
+                font-family: "Noto Sans";
+                font-size: 12px;
+                font-weight: 400;
+            }
+        }
     }
 
     // Keyboard: Up/Down select, PageUp/PageDown jump 5, Enter pastes
     // the selected entry, Esc hides, Backspace edits filter, printable
-    // characters type-to-filter.
+    // characters type-to-filter. While settings are open, Esc closes them.
     scope := FocusScope {
         key-pressed(event) => {
             root.clear-armed = false;
+            if (root.settings-open) {
+                if (event.text == Key.Escape) {
+                    root.settings-open = false;
+                }
+                return accept;
+            }
             if (event.text == Key.DownArrow) {
                 root.move-down();
                 return accept;

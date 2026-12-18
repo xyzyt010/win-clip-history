@@ -1,7 +1,7 @@
 # win-clip-history
 
-[![CI](https://github.com/simplex-ss/win-clip-history/actions/workflows/ci.yml/badge.svg)](https://github.com/simplex-ss/win-clip-history/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/simplex-ss/win-clip-history)](https://github.com/simplex-ss/win-clip-history/releases)
+[![CI](https://github.com/xyzyt010/win-clip-history/actions/workflows/ci.yml/badge.svg)](https://github.com/xyzyt010/win-clip-history/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/xyzyt010/win-clip-history)](https://github.com/xyzyt010/win-clip-history/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A Windows **Win+V**-style clipboard history widget for Linux, written in
@@ -46,8 +46,14 @@ rounded panel, `#0A0B0D` background, `#131416` cards, 17px white previews,
   press), and the daemon binds its control socket before creating the UI.
   The widget also explicitly takes keyboard focus on X11, so arrows, `Enter`
   and type-to-filter work right away.
+- **Settings sheet** — click the three-dot menu next to the close icon to
+  toggle **Launch on startup** (autostart at login), toggle **Paste on
+  select** (off = copy to clipboard only), view the version, or quit the
+  background daemon.
 - **Clear all** (two-step confirm button) and **per-item delete** (Material
   trash icon), plus a Material close icon.
+- **Clipboard + clock logo** — a minimal grey clipboard-and-time fusion icon
+  used as the window icon, desktop-menu icon and settings header.
 - **Keyboard-first** — `↑`/`↓` move, `Enter` pastes the selection, `Esc`
   closes (returning focus), `PgUp`/`PgDn` jump by five. Start typing to
   filter the list.
@@ -64,16 +70,34 @@ rounded panel, `#0A0B0D` background, `#131416` cards, 17px white previews,
 
 ### Prebuilt release (x86_64 / arm64)
 
-Download the tarball for your architecture from
-[Releases](https://github.com/simplex-ss/win-clip-history/releases), verify it
-against `SHA256SUMS`, then:
+Download the package for your architecture from
+[Releases](https://github.com/xyzyt010/win-clip-history/releases), verify it
+against `SHA256SUMS`, then pick one:
+
+**Debian / Ubuntu / Linux Mint (native `.deb`)** — installs the binary,
+desktop entry, icon and login autostart:
+
+```bash
+sudo apt install ./win-clip-history_0.2.0_amd64.deb
+```
+
+**Any Linux distro (portable `.AppImage`)** — no installation or root needed:
+
+```bash
+chmod +x win-clip-history-0.2.0-x86_64.AppImage
+./win-clip-history-0.2.0-x86_64.AppImage --toggle
+```
+
+**Tarball (manual install):**
 
 ```bash
 uname -m                                   # x86_64 or aarch64
-tar -xzf win-clip-history-vX.Y.Z-linux-$(uname -m).tar.gz
-cd win-clip-history-vX.Y.Z-linux-$(uname -m)
+tar -xzf win-clip-history-0.2.0-linux-$(uname -m).tar.gz
+cd win-clip-history-0.2.0-linux-$(uname -m)
 install -m 0755 win-clip-history ~/.local/bin/
 install -m 0644 win-clip-history.desktop ~/.local/share/applications/
+install -Dm644 win-clip-history.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/win-clip-history.svg
 mkdir -p ~/.config/autostart
 # Autostart runs the daemon hidden (no args); the menu entry uses --toggle.
 sed 's|^Exec=.*|Exec=win-clip-history|' win-clip-history.desktop \
@@ -84,12 +108,13 @@ win-clip-history &
 Then bind `Super+V` (and optionally `Super+Shift+V`) to
 `win-clip-history --toggle` in your desktop's keyboard shortcut settings (or
 use `install.sh` from source, which does it for you on Xfce and GNOME — see
-below).
+below). The three-dot settings menu also lets you enable/disable
+launch-on-startup at any time.
 
 ### From source (recommended — sets up the shortcut for you)
 
 ```bash
-git clone https://github.com/simplex-ss/win-clip-history.git
+git clone https://github.com/xyzyt010/win-clip-history.git
 cd win-clip-history
 ./install.sh --install-deps   # installs distro build deps, builds, installs,
                               # binds Super+V on Xfce/GNOME, enables autostart
@@ -143,8 +168,11 @@ win-clip-history --hide    # hide the panel
 win-clip-history --no-hotkey --no-watcher --version --help
 ```
 
-It autostarts at login via `~/.config/autostart/` using the hidden daemon
-form (remove that file, or use `NO_AUTOSTART=1 ./install.sh`, to opt out).
+It autostarts at login via `~/.config/autostart/` (or the system-wide
+`/etc/xdg/autostart/win-clip-history.desktop` installed by the `.deb`) using
+the hidden daemon form. You can enable/disable it any time from the
+three-dot **Settings** sheet; to opt out during a source install use
+`NO_AUTOSTART=1 ./install.sh`.
 The application-menu entry uses `win-clip-history --toggle`, so it also works
 before the daemon has started. `install.sh` updates both entries accordingly.
 

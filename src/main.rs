@@ -3,12 +3,13 @@ mod history;
 mod hotkey;
 
 use history::{data_dir, format_time, HistoryStore};
+use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,6 +46,148 @@ fn restore_position(ui: &MainWindow) {
             }
             ui.window().set_position(pos);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent app settings + login autostart
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone)]
+struct AppSettings {
+    #[serde(default = "default_true")]
+    auto_paste: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self { auto_paste: true }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+fn load_settings() -> AppSettings {
+    std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(s: &AppSettings) {
+    let _ = std::fs::create_dir_all(data_dir());
+    if let Ok(json) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(settings_path(), json);
+    }
+}
+
+fn config_home() -> PathBuf {
+    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
+        if !x.trim().is_empty() {
+            return PathBuf::from(x);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".config")
+}
+
+fn user_autostart_path() -> PathBuf {
+    config_home().join("autostart/win-clip-history.desktop")
+}
+
+const SYSTEM_AUTOSTART: &str = "/etc/xdg/autostart/win-clip-history.desktop";
+
+fn desktop_entry_hidden(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .map(|s| {
+            s.lines()
+                .any(|l| l.trim().eq_ignore_ascii_case("Hidden=true"))
+        })
+        .unwrap_or(false)
+}
+
+/// Whether the widget launches at login. A user override in
+/// ~/.config/autostart wins over the system-wide .deb autostart entry.
+fn autostart_enabled() -> bool {
+    let user = user_autostart_path();
+    if user.exists() {
+        !desktop_entry_hidden(&user)
+    } else {
+        Path::new(SYSTEM_AUTOSTART).exists()
+    }
+}
+
+/// Path used in the autostart Exec= line: the AppImage file when running
+/// from an AppImage, otherwise the running executable.
+fn autostart_exec_path() -> String {
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        if !appimage.trim().is_empty() {
+            return appimage;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(s) = exe.to_str() {
+            return s.to_string();
+        }
+    }
+    "win-clip-history".to_string()
+}
+
+fn desktop_exec_quote(path: &str) -> String {
+    if path
+        .chars()
+        .any(|c| c.is_whitespace() || "\"'\\><~|&;$*?#()`".contains(c))
+    {
+        format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        path.to_string()
+    }
+}
+
+fn set_autostart(enabled: bool) {
+    let path = user_autostart_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let system = Path::new(SYSTEM_AUTOSTART).exists();
+    if enabled {
+        let exec = desktop_exec_quote(&autostart_exec_path());
+        let content = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Version=1.0\n\
+             Name=Clipboard History (Win+V)\n\
+             GenericName=Clipboard History\n\
+             Comment=Windows Win+V-style clipboard history widget for Linux (X11 & Wayland)\n\
+             Exec={exec}\n\
+             Icon=win-clip-history\n\
+             Terminal=false\n\
+             Categories=Utility;\n\
+             Keywords=clipboard;history;paste;win+v;\n\
+             StartupNotify=false\n\
+             X-GNOME-Autostart-enabled=true\n"
+        );
+        let _ = std::fs::write(&path, content);
+    } else if system {
+        // A system-wide autostart entry exists; mask it for this user.
+        let exec = desktop_exec_quote(&autostart_exec_path());
+        let content = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Clipboard History (Win+V)\n\
+             Exec={exec}\n\
+             Hidden=true\n\
+             X-GNOME-Autostart-enabled=false\n"
+        );
+        let _ = std::fs::write(&path, content);
+    } else {
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -130,6 +273,7 @@ fn show_ui(ui: &MainWindow, store: &SharedStore, sig_cache: &SigCache) {
     ui.set_filter_text("".into());
     ui.set_clear_armed(false);
     ui.set_selected_index(0);
+    ui.set_settings_open(false);
     if need_refresh {
         refresh_ui(ui, store, sig_cache);
     }
@@ -177,6 +321,7 @@ fn ensure_panel_focus(ui: &MainWindow, attempts_left: u32) {
 
 fn hide_ui(ui: &MainWindow) {
     save_position(ui);
+    ui.set_settings_open(false);
     ui.hide().ok();
     clipboard::restore_focus_to_target();
 }
@@ -231,9 +376,18 @@ fn activate_visible(
     //    subprocess, no fixed sleep), or short compositor delay on Wayland.
     //    (Hide directly rather than hide_ui() so no extra focus request
     //    is queued before paste_now()'s focus restore + chord.)
+    //    If "Paste on select" is off in Settings, just leave the entry on
+    //    the clipboard and return focus to the previous window.
+    let auto_paste = ui.get_auto_paste();
+    ui.set_settings_open(false);
     save_position(ui);
     ui.hide().ok();
-    let pasted = clipboard::paste_now(&text);
+    let pasted = if auto_paste {
+        clipboard::paste_now(&text)
+    } else {
+        clipboard::restore_focus_to_target();
+        false
+    };
     let paste_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     // 3) Move-to-top + persist history after the paste has been dispatched,
@@ -449,6 +603,9 @@ fn main() {
 
     // --- UI ----------------------------------------------------------------
     let ui = MainWindow::new().expect("failed to create clipboard history window");
+    ui.set_auto_paste(load_settings().auto_paste);
+    ui.set_autostart_enabled(autostart_enabled());
+    ui.set_version_label(env!("CARGO_PKG_VERSION").into());
     refresh_ui(&ui, &store, &sig_cache);
 
     // Weak handle for callbacks / threads.
@@ -609,6 +766,58 @@ fn main() {
                 refresh_ui(&ui, &store_c, &sig_c);
                 ui.invoke_scroll_to_selected();
             }
+        });
+    }
+
+    // Settings: refresh the autostart state whenever the sheet opens.
+    {
+        let weak = ui_weak.clone();
+        ui.on_settings_opened(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_autostart_enabled(autostart_enabled());
+            }
+        });
+    }
+    // Settings: Launch on startup toggle.
+    {
+        let weak = ui_weak.clone();
+        ui.on_autostart_toggled(move |enabled| {
+            if let Some(ui) = weak.upgrade() {
+                set_autostart(enabled);
+                ui.set_autostart_enabled(autostart_enabled());
+                eprintln!(
+                    "win-clip-history: launch on startup {}",
+                    if enabled { "enabled" } else { "disabled" }
+                );
+            }
+        });
+    }
+    // Settings: Paste on select toggle (persisted in settings.json).
+    {
+        let weak = ui_weak.clone();
+        ui.on_auto_paste_toggled(move |enabled| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_auto_paste(enabled);
+                let mut s = load_settings();
+                s.auto_paste = enabled;
+                save_settings(&s);
+                eprintln!(
+                    "win-clip-history: paste on select {}",
+                    if enabled { "enabled" } else { "disabled" }
+                );
+            }
+        });
+    }
+    // Settings: Quit button.
+    {
+        let weak = ui_weak.clone();
+        ui.on_quit_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                save_position(&ui);
+                ui.hide().ok();
+            }
+            let _ = std::fs::remove_file(socket_path());
+            let _ = slint::quit_event_loop();
         });
     }
 
